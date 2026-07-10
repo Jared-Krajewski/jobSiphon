@@ -1,4 +1,5 @@
 # Job Discovery Pipeline
+**This has only been used/tested on mac**
 
 Local job-search pipeline that:
 1. Queries official APIs and RSS feeds first, then uses JobSpy for LinkedIn, Indeed, and Google Jobs.
@@ -9,6 +10,7 @@ Local job-search pipeline that:
 ---
 
 ## Current Search Bias
+  **instructions to tune this to your specs this are in quick start**
 
 - Remote roles must be explicitly U.S.-restricted.
 - In-person and hybrid roles are limited to Portland, OR and Seattle, WA.
@@ -48,9 +50,9 @@ Paste your plain-text resume into resume.txt excluding contact information.
 # 4. Install dependencies
 make setup
 
-# 5. Tune constants.py (this is where you reference the ollama model you are using as well)
-
-# 6. Update prompt in `def score_with_ollama` in main.py Im sure if you copy and paste my prompt along with your resume into any AI model it will give you a prompt that works for you.
+# 5. Tune constants.py 
+- references to ollama model used and all variables for qualifications and the prompt.
+- You can probably paste it into Claude or Chat along with your resume to update it all for you. 
 
 # 7. Run
 make run
@@ -77,7 +79,7 @@ make run
 ```bash
 source .venv/bin/activate
 python job_pipeline.py
-# or simply:
+# or
 make run
 ```
 
@@ -151,7 +153,8 @@ main()
 ```
 
 
-allow it to run in the background. 
+allow it to run in the background while your screen is off
+
 pgrep -f "make run"
 
 caffeinate -w 23589 &

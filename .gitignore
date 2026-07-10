@@ -1,0 +1,20 @@
+# Cache and environment directories
+__pycache__/
+.mypy_cache/
+.venv/
+
+# AI tool configs
+.continueignore
+
+# Resumes (matches any file starting with resume and ending in .txt)
+*resume*.txt
+
+# Tracking files
+apply_list.csv
+apply_list.md
+apply_list.csv
+apply_list.md
+master_list.csv
+master_list.md
+scraped_jobs_cache.json
+ s

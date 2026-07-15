@@ -11,17 +11,21 @@ import logging
 import random
 import re
 import sqlite3
+import threading
 import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any
+from pathlib import Path
+from queue import Queue
+from typing import Any, Iterable
 
 import requests
 from bs4 import BeautifulSoup
 from jobspy import scrape_jobs  # type: ignore[import-untyped]
 from pydantic import BaseModel, Field
+from runtime_config import runtime_value
 
 _BLOCKED_COMPANY_RE = re.compile(
     r"\b(?:"
@@ -60,11 +64,19 @@ class Job:
     source: str
 
 
+@dataclass
+class ScrapeBatch:
+    """One completed discovery unit emitted while the other searches continue."""
+
+    source: str
+    jobs: list[dict[str, Any]]
+
+
 # =============================================================================
 # SQLITE & UTILS
 # =============================================================================
-def init_db() -> sqlite3.Connection:
-    conn = sqlite3.connect(constants.DB_PATH)
+def init_db(path: str | Path = constants.DB_PATH) -> sqlite3.Connection:
+    conn = sqlite3.connect(path)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS seen_jobs (url TEXT PRIMARY KEY, evaluated_at TEXT)"
     )
@@ -99,7 +111,10 @@ def update_seen(conn: sqlite3.Connection, urls: list[str]) -> None:
     if not urls:
         return
     conn.executemany(
-        "INSERT OR IGNORE INTO seen_jobs (url, evaluated_at) VALUES (?, ?)",
+        """
+        INSERT INTO seen_jobs (url, evaluated_at) VALUES (?, ?)
+        ON CONFLICT(url) DO UPDATE SET evaluated_at = excluded.evaluated_at
+        """,
         [(url, date.today().isoformat()) for url in urls],
     )
     conn.commit()
@@ -295,7 +310,7 @@ def scrape_jobspy_combo(
             else {}
         )
         if site == "linkedin":
-            kwargs["linkedin_fetch_description"] = False
+            kwargs["linkedin_fetch_description"] = True
 
         try:
             df = scrape_jobs(
@@ -333,15 +348,22 @@ def scrape_jobspy_combo(
     return out
 
 
-def scrape_jobspy() -> list[dict[str, Any]]:
+def scrape_jobspy(
+    search_terms: Iterable[str] | None = None,
+    locations: Iterable[str] | None = None,
+    include_remote: bool = True,
+) -> list[dict[str, Any]]:
     results = []
     combos = []
-    for term in constants.SEARCH_TERMS:
+    active_terms = list(search_terms or constants.SEARCH_TERMS)
+    active_locations = list(locations or constants.JOBSPY_LOCATIONS)
+    for term in active_terms:
         # Add physical location tasks
-        for loc in constants.JOBSPY_LOCATIONS:
+        for loc in active_locations:
             combos.append((term, loc, False))
         # Add one remote-only task per search term
-        combos.append((term, None, True))
+        if include_remote:
+            combos.append((term, None, True))
 
     total = len(combos)
     started_at = time.monotonic()
@@ -401,12 +423,12 @@ def scrape_jobspy() -> list[dict[str, Any]]:
                     logger.info(
                         f"JobSpy [{completed}/{total}] '{term}' @ {label}: "
                         f"+{len(combo_results)} jobs (running total: {len(results)}) | "
-                        f"elapsed {elapsed/60:.1f}m | est. remaining {remaining/60:.1f}m"
+                        f"elapsed {elapsed / 60:.1f}m | est. remaining {remaining / 60:.1f}m"
                     )
                 except Exception as exc:
                     logger.warning(
                         f"JobSpy [{completed}/{total}] '{term}' @ {label} failed: {exc} | "
-                        f"elapsed {elapsed/60:.1f}m | est. remaining {remaining/60:.1f}m"
+                        f"elapsed {elapsed / 60:.1f}m | est. remaining {remaining / 60:.1f}m"
                     )
     finally:
         # Don't block on threads stuck inside a hung HTTP call. Any leftover
@@ -554,24 +576,315 @@ def scrape_weworkremotely() -> list[dict[str, Any]]:
     return jobs
 
 
-def run_scrapers_parallel() -> list[dict[str, Any]]:
-    out = []
-    sources = {
-        "remoteok": scrape_remoteok,
-        "weworkremotely": scrape_weworkremotely,
-        "remotive": scrape_remotive,
-        "himalayas": scrape_himalayas,
-    }
-    with ThreadPoolExecutor(max_workers=constants.MAX_WORKERS_SCRAPE) as pool:
-        futures = {pool.submit(fn): name for name, fn in sources.items()}
-        for future in as_completed(futures):
-            try:
-                out.extend(future.result(timeout=constants.SCRAPER_TIMEOUT_SECS))
-            except Exception as exc:
-                logger.warning(f"{futures[future]} failed: {exc}")
+def scrape_pdxpipeline() -> list[dict[str, Any]]:
+    """Load Portland-area listings from PDX Pipeline's official job RSS feed."""
+    try:
+        response = safe_get(constants.PDX_PIPELINE_JOB_FEED)
+        body = (response.text or "").strip()
+        if response.status_code != 200 or not body:
+            logger.warning(
+                "pdxpipeline feed returned "
+                f"status={response.status_code}, body_len={len(body)}; skipping"
+            )
+            return []
+
+        root = ET.fromstring(body)
+        namespace = "{https://www.pdxpipeline.com}"
+        content_namespace = "{http://purl.org/rss/1.0/modules/content/}"
+        jobs = []
+        for item in root.findall("./channel/item"):
+            title = html_to_text(item.findtext("title", default=""))
+            link = (item.findtext("link", default="") or "").strip()
+            if not title or not link:
+                continue
+            jobs.append(
+                {
+                    "title": title,
+                    "company": item.findtext(f"{namespace}company", default=""),
+                    "url": link,
+                    "description": item.findtext(
+                        f"{content_namespace}encoded", default=""
+                    )
+                    or item.findtext("description", default=""),
+                    "location": item.findtext(f"{namespace}location", default="")
+                    or "Portland, OR",
+                    "date_posted": item.findtext("pubDate", default=""),
+                    "employment_type": item.findtext(
+                        f"{namespace}job_type", default=""
+                    ),
+                    "source": "pdxpipeline",
+                }
+            )
+        return jobs
+    except Exception as exc:
+        logger.warning(f"pdxpipeline failed: {exc}")
+        return []
+
+
+def scrape_wellfound(config: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Run the configured Wellfound actor through Apify and normalize its output."""
+    settings = dict(config or {})
+    if not settings.get("enabled", False):
+        return []
+
+    token = runtime_value("APIFY_TOKEN")
+    if not token:
+        logger.warning(
+            "wellfound skipped: APIFY_TOKEN is not configured in .env or ~/.env"
+        )
+        return []
+
+    actor = runtime_value("WELLFOUND_APIFY_ACTOR") or (
+        "blackfalcondata/wellfound-scraper"
+    )
+    actor_id = actor.strip().replace("/", "~")
+    try:
+        max_results = max(1, min(500, int(settings.get("maxResults", 100))))
+    except (TypeError, ValueError):
+        max_results = 100
+    settings["maxResults"] = max_results
+    settings.pop("enabled", None)
 
     try:
-        out.extend(scrape_jobspy())
+        max_charge = float(runtime_value("WELLFOUND_MAX_CHARGE_USD") or "1.00")
+    except ValueError:
+        max_charge = 1.0
+    max_charge = max(0.10, min(25.0, max_charge))
+
+    endpoint = (
+        f"https://api.apify.com/v2/actors/{actor_id}/"
+        "run-sync-get-dataset-items"
+    )
+    try:
+        response = requests.post(
+            endpoint,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            params={
+                "timeout": 180,
+                "maxItems": max_results,
+                "maxTotalChargeUsd": f"{max_charge:.2f}",
+            },
+            json=settings,
+            timeout=200,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, list):
+            logger.warning("wellfound actor returned a non-list dataset; skipping")
+            return []
+
+        jobs = []
+        for item in payload:
+            if not isinstance(item, dict):
+                continue
+            locations = item.get("locationNames") or item.get("locations") or []
+            if isinstance(locations, str):
+                locations = [locations]
+            remote_locations = item.get("remoteLocations") or []
+            if isinstance(remote_locations, str):
+                remote_locations = [remote_locations]
+            location = join_text_bits(
+                item.get("location", ""),
+                ", ".join(str(value) for value in locations if value),
+                ", ".join(str(value) for value in remote_locations if value),
+            )
+            if item.get("remote") and "remote" not in location.lower():
+                location = join_text_bits(location, "Remote")
+
+            description = (
+                item.get("description")
+                or item.get("descriptionText")
+                or item.get("descriptionMarkdown")
+                or ""
+            )
+            compensation = item.get("compensation", "")
+            equity = item.get("equity", "")
+            jobs.append(
+                {
+                    "title": item.get("title", ""),
+                    "company": item.get("companyName", ""),
+                    "url": item.get("portalUrl")
+                    or item.get("jobUrl")
+                    or item.get("detailUrl")
+                    or item.get("url", ""),
+                    "description": join_text_bits(
+                        description,
+                        f"Compensation: {compensation}" if compensation else "",
+                        f"Equity: {equity}" if equity else "",
+                    ),
+                    "location": location or "Remote",
+                    "date_posted": item.get("postedAtIso")
+                    or item.get("postedAt")
+                    or "",
+                    "employment_type": item.get("jobType", ""),
+                    "source": "wellfound",
+                }
+            )
+        return jobs
     except Exception as exc:
-        logger.warning(f"jobspy failed: {exc}")
-    return out
+        logger.warning(f"wellfound via Apify failed: {exc}")
+        return []
+
+
+def stream_scraper_batches(
+    search_terms: Iterable[str] | None = None,
+    locations: Iterable[str] | None = None,
+    include_remote: bool = True,
+    wellfound: dict[str, Any] | None = None,
+) -> tuple[int, Iterable[ScrapeBatch]]:
+    """Return the search-unit count and an iterator yielding results as they finish.
+
+    Direct feeds/APIs and JobSpy use separate worker pools. Their producer threads
+    place completed batches onto a bounded queue, allowing normalization and LLM
+    scoring to overlap the remaining network searches.
+    """
+    sources = {"pdxpipeline": scrape_pdxpipeline}
+    if wellfound and wellfound.get("enabled", False):
+        sources["wellfound"] = lambda: scrape_wellfound(wellfound)
+    if include_remote:
+        sources.update(
+            {
+                "remoteok": scrape_remoteok,
+                "weworkremotely": scrape_weworkremotely,
+                "remotive": scrape_remotive,
+                "himalayas": scrape_himalayas,
+            }
+        )
+
+    active_terms = list(search_terms or constants.SEARCH_TERMS)
+    active_locations = list(locations or constants.JOBSPY_LOCATIONS)
+    combos = [
+        (term, location, False)
+        for term in active_terms
+        for location in active_locations
+    ]
+    if include_remote:
+        combos.extend((term, "", True) for term in active_terms)
+
+    total_units = len(sources) + len(combos)
+    events: Queue[ScrapeBatch | None] = Queue(maxsize=32)
+
+    def produce_sources() -> None:
+        pool = ThreadPoolExecutor(max_workers=constants.MAX_WORKERS_SCRAPE)
+        try:
+            futures = {pool.submit(fn): name for name, fn in sources.items()}
+            for future in as_completed(futures):
+                name = futures[future]
+                try:
+                    jobs = future.result()
+                except Exception as exc:
+                    logger.warning(f"{name} failed: {exc}")
+                    jobs = []
+                events.put(ScrapeBatch(name, jobs))
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+            events.put(None)
+
+    def produce_jobspy() -> None:
+        logger.info(
+            f"JobSpy: starting {len(combos)} (term, location) combos "
+            f"across sites {constants.JOBSPY_SITES} "
+            f"with {constants.MAX_WORKERS_JOBSPY} parallel workers"
+        )
+        started_at = time.monotonic()
+        completed = 0
+        pool = ThreadPoolExecutor(max_workers=constants.MAX_WORKERS_JOBSPY)
+        try:
+            futures = {
+                pool.submit(scrape_jobspy_combo, term, location, remote): (
+                    term,
+                    location,
+                    remote,
+                )
+                for term, location, remote in combos
+            }
+            pending = set(futures)
+            stall_cycles = 0
+            while pending:
+                done, pending = wait(
+                    pending,
+                    timeout=constants.SCRAPER_TIMEOUT_SECS,
+                    return_when=FIRST_COMPLETED,
+                )
+                if not done:
+                    stall_cycles += 1
+                    logger.warning(
+                        f"JobSpy: no combo has finished in the last "
+                        f"{constants.SCRAPER_TIMEOUT_SECS}s "
+                        f"({len(pending)} still in flight, {completed}/{len(combos)} "
+                        f"done so far; stall {stall_cycles}/3)"
+                    )
+                    if stall_cycles >= 3:
+                        logger.warning(
+                            f"JobSpy: abandoning {len(pending)} stuck combo(s)"
+                        )
+                        break
+                    continue
+
+                stall_cycles = 0
+                for future in done:
+                    term, location, remote = futures[future]
+                    label = "remote" if remote else location
+                    completed += 1
+                    try:
+                        jobs = future.result()
+                    except Exception as exc:
+                        logger.warning(
+                            f"JobSpy [{completed}/{len(combos)}] '{term}' @ "
+                            f"{label} failed: {exc}"
+                        )
+                        jobs = []
+                    elapsed = time.monotonic() - started_at
+                    remaining = (
+                        (len(combos) - completed) * (elapsed / completed)
+                        if completed
+                        else 0
+                    )
+                    logger.info(
+                        f"JobSpy [{completed}/{len(combos)}] '{term}' @ {label}: "
+                        f"+{len(jobs)} jobs | elapsed {elapsed / 60:.1f}m | "
+                        f"est. search remaining {remaining / 60:.1f}m"
+                    )
+                    events.put(ScrapeBatch(f"jobspy:{term}@{label}", jobs))
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+            events.put(None)
+
+    def batches() -> Iterable[ScrapeBatch]:
+        producers = (
+            threading.Thread(
+                target=produce_sources, name="jobsiphon-direct-sources", daemon=True
+            ),
+            threading.Thread(
+                target=produce_jobspy, name="jobsiphon-jobspy", daemon=True
+            ),
+        )
+        for producer in producers:
+            producer.start()
+
+        finished = 0
+        while finished < len(producers):
+            event = events.get()
+            if event is None:
+                finished += 1
+            else:
+                yield event
+
+    return total_units, batches()
+
+
+def run_scrapers_parallel(
+    search_terms: Iterable[str] | None = None,
+    locations: Iterable[str] | None = None,
+    include_remote: bool = True,
+    wellfound: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Compatibility wrapper that collects the new streaming scraper output."""
+    _, batches = stream_scraper_batches(
+        search_terms, locations, include_remote, wellfound
+    )
+    return [job for batch in batches for job in batch.jobs]

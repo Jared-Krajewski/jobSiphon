@@ -2,7 +2,6 @@
 # start.sh — check/start Ollama, then run the job discovery pipeline.
 set -euo pipefail
 
-VENV_PYTHON=".venv/bin/python"
 OLLAMA_API="http://localhost:11434/api/tags"
 OLLAMA_PID=""  # set below only if this script starts Ollama itself
 
@@ -49,9 +48,14 @@ else
     fi
 fi
 
-# ── 3. Require venv ────────────────────────────────────────────────────────
-if [ ! -f "$VENV_PYTHON" ]; then
-    echo "ERROR: Virtual environment not found. Run first:"
+# ── 3. Require uv environment ─────────────────────────────────────────────
+if ! command -v uv &>/dev/null; then
+    echo "ERROR: uv is required. Install it from https://docs.astral.sh/uv/"
+    exit 1
+fi
+
+if [ ! -f ".venv/bin/python" ]; then
+    echo "ERROR: Python environment not found. Run first:"
     echo "  make setup"
     exit 1
 fi
@@ -60,4 +64,4 @@ fi
 echo ""
 echo "Starting job discovery pipeline…"
 echo "──────────────────────────────────────────────"
-"$VENV_PYTHON" main.py
+uv run python main.py "$@"

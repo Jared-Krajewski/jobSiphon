@@ -1,7 +1,5 @@
 import re
 
-OLLAMA_MODEL = "llama3.1"
-
 # ── Minimum score (0-100) a job must receive from the LLM to appear in output
 # Set to 50 to align with the LLM rubric: 50-69 = "Marginal fit, not disqualifying".
 # The heuristic adjustment on top means a raw-50 job often ends up 60-70 in the
@@ -10,6 +8,7 @@ OLLAMA_MODEL = "llama3.1"
 MIN_MATCH_SCORE = 50
 
 CSV_FIELDS = [
+    "profile",
     "score",
     "llm_score",
     "title",
@@ -163,7 +162,16 @@ REQUEST_JITTER_RANGE_SECS = (0.35, 1.05)
 JOBSPY_SITE_PAUSE_RANGE_SECS = (0.15, 0.45)
 
 # ── Maximum number of jobs handed to the LLM per run
-MAX_JOBS_TO_SCORE = 1500
+# Local models score jobs serially. A large four-digit cap can turn one broad
+# discovery into an all-day inference job, so keep the unattended workload
+# useful but bounded.
+MAX_JOBS_TO_SCORE = 300
+
+# ── Backpressure between network discovery and the single local-model worker
+# Search threads may continue while this bounded priority queue fills. Keeping
+# it bounded prevents a broad search from retaining an unlimited number of full
+# descriptions in memory when local inference is slower than discovery.
+MAX_STREAM_SCORE_QUEUE = MAX_JOBS_TO_SCORE + 1
 
 # ── Wall-clock time budget for the entire LLM scoring phase ───────────────
 # Currently capped at 8 hours.
@@ -292,6 +300,8 @@ WWR_RSS_FEEDS = [
     "https://weworkremotely.com/categories/remote-product-jobs.rss",
     "https://weworkremotely.com/categories/remote-all-other-jobs.rss",
 ]
+
+PDX_PIPELINE_JOB_FEED = "https://www.pdxpipeline.com/?feed=job_feed"
 
 REMOTE_ONLY_SOURCES = {"remoteok", "remotive", "himalayas", "weworkremotely"}
 
@@ -842,51 +852,3 @@ SCORING_SYSTEM_PROMPT = (
 )
 
 SCORING_DESCRIPTION_MAX_CHARS = 8000
-
-SCORING_PROMPT_TEMPLATE = (
-    "You are evaluating whether a job posting is a realistic fit for a candidate. Score honestly — do not inflate.\n\n"
-    "CANDIDATE BACKGROUND DISCLOSURE:\n"
-    "- Self-taught Software Engineer with ~2 years of professional, employed production experience "
-    "(TypeScript/React/Node.js, Go, Python, C++, Docker, CI/CD, IoT/embedded with ESP32/Arduino).\n"
-    "- DOES NOT HOLD A COLLEGE DEGREE (No BS, MS, or BA in Computer Science or related fields).\n"
-    "- Background includes ~5 years in EMS as an EMT and ACLS Paramedic in a high-acuity 911 system.\n"
-    "- Background includes ~3.5 years as a Field Service Representative for medical sterilization "
-    "equipment, working directly in hospital OR/SPD environments.\n"
-    "- Nearly a decade of additional experience as a volunteer firefighter.\n\n"
-    "STRICT KNOCKOUT CRITERIA (SCORE 0-40):\n"
-    "1. MANDATORY DEGREE: If the description states ANY Bachelor's, Master's, or PhD is strictly REQUIRED (e.g., 'BS/BA', 'Bachelor\\'s degree'), and it does NOT explicitly include an 'or equivalent experience' / 'or self-taught background' clause, you must knock out this job immediately. The candidate has NO degree.\n"
-    "2. UNREALISTIC SENIORITY: If the role explicitly requires 3+ years of professional engineering experience, give it an automatic failing score. The candidate has 2 years of engineering experience.\n"
-    "3. INCOMPATIBLE TECH STACK: If the role's PRIMARY programming language or framework is Ruby on Rails, PHP/Laravel, Java Spring Boot, .NET/C#, Swift (iOS native), or Kotlin (Android native) — and the candidate's stack (TypeScript, React, Node.js, Python, Go, Docker) is not mentioned at all — score below 40.\n\n"
-    "IDEAL FIT HIGHLIGHTS (SCORE 70-100):\n"
-    "- Full-stack or frontend roles leveraging TypeScript/JavaScript, React, Node.js, REST APIs, SQL, and Docker.\n"
-    "- IoT or embedded roles utilizing hardware protocols, microcontrollers (ESP32/Arduino), MQTT, or physical telemetry.\n"
-    "- 'Bridge' engineering roles that demand massive customer, technical client, or on-site field interface where a technical background combined with former Paramedic/Field Service communication skills is a massive competitive advantage (e.g., Implementation, Solutions, Support, Field Application, Integration, or Tech Consultant roles).\n"
-    "- Companies operating in healthcare, medtech, life sciences, public safety, logistics, aerospace/satellite infrastructure, agriculture, AgTech, or municipal/civic tech where domain familiarity adds immediate value.\n\n"
-    "STEPPING-STONE ROLES (SCORE 60-80, do not penalize for being 'less senior'):\n"
-    "- QA Engineer / SDET / Test Automation Engineer roles, especially ones mentioning Cypress, Playwright, "
-    "Selenium, Jest, Pytest, or CI/CD test pipelines. The candidate has real E2E and hardware-in-the-loop "
-    "testing experience.\n"
-    "- Junior/Associate DevOps, Platform, or Site Reliability Engineer roles involving Docker, CI/CD, Linux, "
-    "and cloud infrastructure. The candidate has direct production experience here.\n"
-    "- IT Support / Technical Support / Help Desk roles at hospital systems or healthcare organizations "
-    "(e.g. OHSU, Providence, Kaiser, Legacy Health, Cambia). These are realistic, lower-barrier entry points "
-    "with strong internal mobility into engineering or clinical systems roles, and the candidate's clinical "
-    "background is a direct asset here.\n"
-    "- Contract or contract-to-hire roles, including those staffed through agencies (e.g. TEKsystems, "
-    "Robert Half, Insight Global, Akkodis). Do not penalize for being agency-sourced or short-term; these "
-    "are valid.\n"
-    "- Roles at small companies (under ~50-200 employees). "
-    "Smaller/lesser-known companies have far less applicant volume and are a deliberate part of this "
-    "candidate's strategy.\n\n"
-    "SCORING RULES:\n"
-    "- 85-100: Exceptional match. Strongly utilizes technical skills AND directly leverages clinical/field-service domain experience.\n"
-    "- 70-84: High-speed developer or implementation role. Fits the tech stack well, lacks degree barriers, realistic mid/junior scope.\n"
-    "- 50-69: Marginal fit. Missing some stack overlap or stretch in scope, but not disqualifying.\n"
-    "- 0-49: CRITICAL BLOCK. Mandatory degree requirement with no experience alternative, too senior (4+ yrs), or primary stack completely incompatible.\n\n"
-    "JOB TO EVALUATE:\n"
-    "Title: {title}\n"
-    "Company: {company}\n"
-    "Location: {location}\n"
-    "Employment Type: {employment_type}\n"
-    "Job Description Snippet:\n{description}\n"
-)

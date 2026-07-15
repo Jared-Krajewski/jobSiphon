@@ -1,39 +1,44 @@
-VENV   := .venv
-PYTHON := $(VENV)/bin/python
-PIP    := $(VENV)/bin/pip
+UV      := uv
+PROFILE ?= software-engineering
+PROFILE_DIR := data/profiles/$(PROFILE)
 
-.PHONY: setup run clean reset-db help score-only
+.PHONY: setup run dashboard clean reset-db help score-only
 
-## setup  — create virtual environment and install all dependencies
+## setup  — create the uv-managed environment and install dependencies
 setup:
-	python3 -m venv $(VENV)
-	$(PIP) install --upgrade pip -q
-	$(PIP) install -r requirements.txt
+	@command -v $(UV) >/dev/null || (echo "ERROR: uv is required. Install it from https://docs.astral.sh/uv/" && exit 1)
+	$(UV) venv .venv
+	$(UV) pip sync --python .venv/bin/python requirements.txt
 	@echo "\n✓ Setup complete. Run: make run"
 
 ## run    — start Ollama (if not running) and execute the pipeline. caffeinate prevents sleep on macOS while the script is running.
 run:
-	@caffeinate -i bash start.sh
+	@caffeinate -i bash start.sh --profile $(PROFILE)
+
+## dashboard — launch the local JobSiphon operations dashboard
+dashboard:
+	@caffeinate -i $(UV) run python dashboard_server.py
 
 ## clean  — remove generated output files (keep DB and venv)
 clean:
-	rm -f apply_list.md apply_list.csv
+	rm -f $(PROFILE_DIR)/apply_list.md $(PROFILE_DIR)/apply_list.csv
 	@echo "✓ Output files removed."
 
 ## reset-db — clear the seen-jobs database so all URLs are re-evaluated
 reset-db:
-	rm -f seen_jobs.db
+	rm -f $(PROFILE_DIR)/seen_jobs.db
 	@echo "✓ Seen-jobs database cleared."
 
 ## help   — show this message
 help:
 	@echo ""
-	@echo "  make setup     Create venv + install dependencies"
-	@echo "  make run       Start Ollama (if needed) and run the pipeline"
-	@echo "  make clean     Remove apply_list.md and apply_list.csv"
-	@echo "  make reset-db  Clear seen_jobs.db (re-process all URLs next run)"
+	@echo "  make setup     Create uv environment + install dependencies"
+	@echo "  make run PROFILE=<slug>       Run the selected job profile"
+	@echo "  make dashboard Open the local operations dashboard"
+	@echo "  make clean PROFILE=<slug>     Remove that profile's current outputs"
+	@echo "  make reset-db PROFILE=<slug>  Clear that profile's seen-job history"
 	@echo ""
 
 ## score-only — skip scraping and run AI scoring on the cached data
 score-only:
-	@caffeinate -i $(PYTHON) main.py --score-only
+	@caffeinate -i bash start.sh --score-only --profile $(PROFILE)

@@ -1,0 +1,36 @@
+Summary
+
+Software engineer specializing in IoT, edge systems, and infrastructure-backed applications. Production experience spans embedded firmware, backend services, Linux infrastructure, and full-stack web/mobile development. Backed by a decade in EMS and medical device field service, with experience troubleshooting complex systems and supporting customer-facing deployments. Experienced taking products from prototype to production and shipping mobile, web, and IoT applications used in real-world environments.
+
+Skills
+Languages: TypeScript, JavaScript, Go, Python, C++, Shell
+Frontend & Mobile: React, React Native, Expo, Tailwind CSS, SVG, D3.js
+Backend & APIs: Node.js, Bun, Express, Echo, REST APIs, WebSockets, Supabase, OAuth/JWT
+Infrastructure: Linux, Docker & Compose, GitHub Actions, CI/CD, Nginx, Make, Grafana
+Data: PostgreSQL, InfluxDB, Redis, SQL, MariaDB, SQLite
+IoT & Embedded: Arduino, ESP32, BLE, WiFi, MQTT
+
+Work Experience
+
+LATERAL.systems, Portland, OR 				                     November 2023 - November 2025 Software Engineer (contract)
+Led end-to-end development of a production IoT platform at an early-stage AgTech startup, taking the system from prototype to first customer pilot.
+Owned platform infrastructure, building Dockerized development environments, CI/CD pipelines, automated health checks, and deployment workflows that reduced deployment times by ~60%.
+Diagnosed and resolved complex production failures across embedded firmware, networking, and cloud infrastructure, including BLE/WiFi antenna-sharing contention on Arduino-based devices.
+Led deployment of customer-facing pilots supporting heterogeneous sensor systems, telemetry pipelines, operational dashboards, and frontend applications.
+Conducted end-to-end and hardware-in-the-loop testing while participating in code reviews to improve platform reliability prior to customer deployments.
+Career Transition - Independent Study Software Engineering			March 2022 - November 2023
+STERIS, Hartford, CT 			       	                                                        August 2018 - March 2022
+Field Service Representative
+Primary technical contact for regional healthcare territory; installed, maintained, and calibrated complex medical sterilization equipment in OR/SPD environments.
+Led high-pressure technical troubleshooting and consultative discussions with clinical and administrative stakeholders.
+Ambulance Service of Manchester, Manchester, CT 			       	  August 2013 - October 2018
+Paramedic | Jan 2015 – Oct 2018 
+Emergency Medical Technician | Aug 2013 – Jan 2015
+Delivered advanced prehospital care and clinical decision-making in time-critical, high-stress environments.
+
+Projects
+
+trailscale.io: 
+Cross-platform backpacking gear and trip planning application built with React Native and TypeScript. Published across iOS, Android, and web with offline-first data modeling, interactive gear analytics, and shareable user profiles.
+isatrainblocking12th.com: 
+Built a real-time transit monitor utilizing CV (SSIM, edge detection) and AI vision models to detect rail obstructions from live municipal feeds. Implemented image hashing, caching, and state hysteresis to optimize API usage and eliminate status flapping.

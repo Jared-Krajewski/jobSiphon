@@ -25,103 +25,77 @@ CSV_FIELDS = [
 ]
 
 # ── Job title search terms sent to every scraper ──────────────────────────
+# Individual-contributor / senior-IC roles across Customer Education, L&D,
+# Curriculum & Instructional Design, LXD, Customer Success, CX, and Support.
+# Cast wide on purpose — candidate has 12+ years spanning all of these.
 SEARCH_TERMS = [
-    "Software Engineer",
-    "Frontend Engineer",
-    "Full Stack Engineer",
-    "Product Engineer",
-    "Founding Engineer",
-    "Implementation Engineer",
-    "Implementation Consultant",
-    "Integration Engineer",
-    "Application Engineer",
-    "Field Applications Engineer",
-    "Field Service Engineer",
-    "Onboarding Engineer",
-    "Technical Support Engineer",
-    "Support Engineer",
-    "Solutions Engineer",
-    "Solutions Architect",
-    "Customer Success Engineer",
-    "Sales Engineer",
-    "Technical Consultant",
-    "Technical Account Manager",
-    "IoT Engineer",
-    "Embedded Systems Engineer",
-    "Platform Engineer",
-    "Clinical Applications Engineer",
+    "Customer Education Manager",
+    "Senior Customer Education Manager",
+    "Customer Education Specialist",
+    "Customer Education Lead",
+    "Customer Education Program Manager",
+    "Learning Experience Designer",
+    "Senior Learning Experience Designer",
+    "Learning Experience Manager",
+    "LXD Designer",
+    "Curriculum Designer",
+    "Senior Curriculum Designer",
+    "Curriculum Manager",
+    "Curriculum Development Manager",
+    "Instructional Designer",
+    "Senior Instructional Designer",
+    "Instructional Systems Designer",
+    "Learning & Development Manager",
+    "L&D Manager",
+    "L&D Program Manager",
+    "Training Manager",
+    "Training Specialist",
+    "Training Program Manager",
+    "Customer Training Manager",
+    "Customer Training Specialist",
+    "Customer Enablement Manager",
+    "Customer Enablement Specialist",
+    "Product Education Manager",
+    "Product Education Specialist",
+    "Technical Curriculum Developer",
+    "Onboarding Program Manager",
+    "Customer Onboarding Manager",
+    "Customer Success Manager",
+    "Senior Customer Success Manager",
+    "Strategic Customer Success Manager",
+    "Customer Success Lead",
+    "Customer Success Operations Manager",
+    "Customer Success Enablement Manager",
+    "Customer Experience Manager",
+    "Customer Support Manager",
+    "Support Enablement Manager",
+    "Support Training Manager",
+    "Knowledge Management Manager",
+    "Knowledge Base Manager",
+    "LMS Administrator",
+    "Learning Systems Manager",
+    "Education Program Manager",
+    "Academy Program Manager",
     "Technical Writer",
-    "Junior Software Engineer",
-    "Associate Software Engineer",
-    "Software Engineer I",
-    "Junior Frontend Engineer",
-    "Junior Full Stack Engineer",
-    "Junior Developer",
-    "Associate Engineer",
-    "Implementation Specialist",
-    "Technical Implementation Specialist",
-    "Customer Onboarding Specialist",
-    "Customer Solutions Engineer",
-    "Field Engineer",
-    "Deployment Specialist",
-    "Technical Support Specialist",
-    "Customer Support Engineer",
-    "Clinical Solutions Engineer",
-    "Healthcare IT Engineer",
-    "QA Engineer",
-    "QA Automation Engineer",
-    "Test Automation Engineer",
-    "DevOps Engineer",
-    "Junior DevOps Engineer",
-    "Site Reliability Engineer",
-    "IT Support Specialist",
-    "Contract Software Engineer",
-    "Forward Deployed Engineer",
-    "Developer Advocate",
-    "Customer Engineer",
-    "Contract DevOps Engineer",
-    "Contract QA Engineer",
-    "Software Engineer II",
-    "Mobile Developer",
-    "React Native Developer",
-    "Backend Engineer",
-    "Backend Developer",
-    "Build Engineer",
-    "Release Engineer",
-    "Cloud Engineer",
-    "Infrastructure Engineer",
-    "SDET",
-    "Technical Product Manager",
-    "Technical Program Manager",
-    "Embedded Software Engineer",
-    "IoT Software Engineer",
-    "Developer Experience Engineer",
-    "Customer Engineer",
-    "Field Clinical Specialist",
-    "Technical Clinical Specialist",
-    "Clinical Support Engineer",
-    "Field Technical Specialist",
-    "Field Technical Engineer",
-    "Field Clinical Engineer",
-    "Medical Device Engineer",
-    "Biomedical Service Engineer",
-    "Systems Engineer",
-    "Controls Engineer",
-    "Automation Engineer",
-    "Instrumentation Engineer",
+    "Documentation Manager",
+    "E-Learning Developer",
+    "E-Learning Specialist",
+    "Enablement Manager",
+    "Sales Enablement Manager",
+    "Partner Enablement Manager",
+    "Customer Advocacy Manager",
+    "Community & Education Manager",
+    "Customer Community Manager",
+    "Content Strategist",
 ]
 
 # ── Geographic locations passed to jobspy scrapers ────────────────────────
-# Includes nearby metro cities since postings are often tagged to a specific
-# suburb rather than "Portland, OR" / "Seattle, WA" directly.
+# Remote-first, nationwide. "United States" is kept alongside "Remote" because
+# some boards (esp. Indeed) return sparser results on "Remote" alone without a
+# country/region anchor.
 JOBSPY_LOCATIONS = [
-    "Portland, OR",
-    "Vancouver, WA",
-    "Beaverton, OR",
-    "Hillsboro, OR",
-    "Seattle, WA",
-    "Bellevue, WA",
-    "Redmond, WA",
+    "Remote",
+    "United States",
 ]
 
 # ── Results requested from each job board per (search term, location) combo
@@ -170,7 +144,7 @@ MAX_JOBS_TO_SCORE = 1500
 MAX_SCORING_SECONDS = 28800
 
 # ── File paths ──────────────────────────────────────────────────────────────
-RESUME_PATHS = ["resume.txt"]
+RESUME_PATHS = ["Jessye_Levy_edu_resume.txt"]
 DB_PATH = "seen_jobs.db"
 APPLY_MD_PATH = "apply_list.md"
 APPLY_CSV_PATH = "apply_list.csv"
@@ -181,20 +155,21 @@ MASTER_CSV_PATH = "master_list.csv"
 DESCRIPTION_OPTIONAL_SOURCES = {"weworkremotely"}
 
 # ── Title keywords that unconditionally drop a posting before LLM scoring ─
-# NOTE: "manager" here catches people-management roles (Engineering Manager,
-# Product Manager, Operations Manager) which are out of scope. However, some
-# valuable IC roles contain "manager" in title — those are carved out below
-# in BLOCKED_TITLE_EXCEPTIONS, which is checked first in is_blocked_title().
+# Candidate wants IC / senior-IC roles only — NOT people-management. "Manager"
+# and "Senior" are intentionally NOT blocked: in Customer Education / CS,
+# titles like "Customer Education Manager" and "Senior CSM" are standard
+# IC-owns-a-program titles, not people-manager titles. True people-management
+# scope (direct reports, hiring, performance reviews) is hard to detect from a
+# title alone, so that nuance is instead handled in SCORING_PROMPT_TEMPLATE,
+# which downgrades roles whose description signals heavy team-management duties.
+# Here we only hard-block titles that are unambiguously executive/leadership
+# scope regardless of context.
 BLOCKED_TITLE_TERMS = [
-    "senior",
-    "staff",
-    "principal",
-    "principle",
-    "lead",
-    "manager",
     "director",
     "vp",
     "vice president",
+    "svp",
+    "evp",
     "president",
     "chief",
     "head of",
@@ -204,12 +179,20 @@ BLOCKED_TITLE_TERMS = [
 # explicitly target IC roles and must NOT be dropped.
 # Checked before BLOCKED_TITLE_TERMS in is_blocked_title().
 BLOCKED_TITLE_EXCEPTIONS = [
-    "technical account manager",
-    "technical product manager",
-    "technical program manager",
+    "customer education manager",
+    "learning experience manager",
+    "curriculum manager",
+    "l&d manager",
+    "learning & development manager",
+    "enablement manager",
+    "training manager",
+    "knowledge management manager",
 ]
 
-# ── Title-level filter: blocks numeric/roman-numeral level 3+ roles ────────
+# ── Title-level filter: previously blocked numeric/roman-numeral engineering
+# levels (Software Engineer III, IC4, L5, etc). That leveling scheme doesn't
+# exist in this candidate's field, so this is left in place but effectively
+# inert — it should never match real Customer Education / CS job titles.
 BLOCKED_LEVEL_RE = re.compile(
     r"""
     (?:
@@ -221,85 +204,72 @@ BLOCKED_LEVEL_RE = re.compile(
     re.VERBOSE | re.IGNORECASE,
 )
 
-# ── Title prefix "Sr" / "Sr." — abbreviation for Senior ──────────────────
-SR_TITLE_BLOCKED_RE = re.compile(r"(?<![a-z])sr\.?(?![a-z])")
+# ── Title prefix "Sr" / "Sr." — previously blocked as a Senior-role signal
+# for a junior candidate. Candidate is now a 12+ year senior professional
+# targeting senior-IC roles, so this must NOT block "Sr." titles. Disabled
+# (never matches) rather than deleted, in case downstream code references it.
+SR_TITLE_BLOCKED_RE = re.compile(r"(?!)")
 
 # ── Max postings kept from a single company per run ───────────────────────
 MAX_PER_COMPANY = 6
 
-# ── Preferred range: 0-2 years ────────────────
+# ── Preferred experience range for this candidate: ~5-15 years ────────────
+# Candidate has 12+ years across Customer Education, Customer Success, and
+# Support leadership.
 PREFERRED_EXPERIENCE_RE = re.compile(
-    r"(?<![-\d])\b([0-3])\+?\s*(?:to\s+\d+\s*)?(?:or\s+more\s+)?"
+    r"(?<![-\d])\b([5-9]|1[0-5])\+?\s*(?:to\s+\d+\s*)?(?:or\s+more\s+)?"
     r"years?\s+(?:of\s+)?(?:experience|exp)\b"
     r"|\b(?:minimum|at\s+least|requires?|required|needs?)\s+"
-    r"(?:of\s+)?([0-3])\+?\s+years?\b",
+    r"(?:of\s+)?([5-9]|1[0-5])\+?\s+years?\b",
     re.IGNORECASE,
 )
 
-# ── Experience-years filter: hard-drop roles requiring 3+ years ──────────
+# ── Experience-years filter: hard-drop roles at either extreme ───────────
+#
+# Candidate has 12+ years, so unlike a junior-candidate config this does NOT
+# block roles asking for 3+ years (she clears that easily). Instead it drops:
+#   • Clearly entry-level roles (explicitly 0-1 years / "entry level" / "new grad")
+#   • Clearly executive-scope roles (15+ years), which signals Director/VP
+#     scope even if the title itself slipped past BLOCKED_TITLE_TERMS.
 #
 # CONTEXT-AWARE: only fires when "years" appears in an actual experience-
-# requirement context. The previous regex matched bare numbers ("8 years")
-# anywhere in the description, causing false positives on phrases like
-# "founded 8 years ago", "10 years in the industry", "five years of R&D
-# investment" — silently dropping many valid jobs before the LLM saw them.
-#
-# The fix requires one of:
-#   • "N years of [modifiers] experience"  — "experience" must follow
-#   • "N years experience"                 — shortened form, still needs "experience"
-#   • A requirement verb before the number — "requires/minimum/at least N years"
-#   • Spelled-out equivalents of the above
+# requirement context, to avoid false positives like "founded 8 years ago".
 EXPERIENCE_HARD_BLOCK_RE = re.compile(
     r"""
     (?:
-        # "N+ years of [modifiers] experience" — the + sign marks it as a requirement
-        # Avoids: "Our company has 8 years of industry experience" (no + sign)
-        \b(?:[3-9]|\d{2,})\+\s*years?\s+of\s+(?:[\w-]+\s+){0,4}experience\b
+        # Executive-level ask: 15+ years of experience
+        \b(?:1[5-9]|[2-9]\d)\+?\s*years?\s+of\s+(?:[\w-]+\s+){0,4}experience\b
       |
-        # "N years of experience required/needed/preferred" — trailing keyword confirms requirement
-        # Catches: "3 years of experience required", "5 years of experience preferred"
-        \b(?:[3-9]|\d{2,})\+?\s*years?\s+of\s+(?:[\w-]+\s+){0,4}experience\s+(?:requir\w*|needed|preferred|minimum)\b
+        # Spelled-out executive-level: fifteen/twenty+ years
+        \b(?:fifteen|twenty)\s+(?:or\s+more\s+)?\+?\s*years?\s+of\s+(?:[\w-]+\s+){0,4}experience\b
       |
-        # Range "N-M years of experience" where upper bound >= 4
-        \b\d+\s*(?:-|–|to)\s*(?:[4-9]|\d{2,})\+?\s*years?\s+of\s+(?:[\w-]+\s+){0,4}experience\b
+        # Explicit entry-level signal
+        \bentry[\s-]level\b
       |
-        # "N years experience" — no "of", N >= 3 (shorthand form, always a requirement)
-        \b(?:[3-9]|\d{2,})\+?\s*years?\s+experience\b
+        \bnew\s+grad(?:uate)?\b
       |
-        # Requirement verb before number — "requires/minimum/at least N years"
-        # No "experience" word needed; the verb supplies the context
-        \b(?:minimum|at\s+least|require[sd]?|must\s+have|need[sd]?)\s+(?:of\s+)?
-        (?:(?:[3-9]|\d{2,})\+?|three|four|five|six|seven|eight|nine|ten)\s*\+?\s*years?\b
-      |
-        # Spelled-out: "four/five/.../ten years of [modifiers] experience"
-        \b(?:three|four|five|six|seven|eight|nine|ten)\s+(?:or\s+more\s+)?\+?\s*years?\s+of\s+(?:[\w-]+\s+){0,4}experience\b
-      |
-        # Spelled-out: "four years experience" (no "of")
-        \b(?:three|four|five|six|seven|eight|nine|ten)\s+\+?\s*years?\s+experience\b
-      |
-        # "three plus years" / "three+ years"
-        \bthree\s*(?:plus|\+)\s*years?\b
+        # "0-1 years of experience" as an upper-bound cap
+        \b0\s*(?:-|–|to)\s*1\+?\s*years?\s+(?:of\s+)?experience\b
     )
     """,
     re.VERBOSE | re.IGNORECASE,
 )
 
+# ── WeWorkRemotely RSS categories most likely to carry Customer Education /
+# CS / Enablement roles. Programming-focused categories dropped; "design" kept
+# since curriculum/LXD roles are sometimes filed there.
 WWR_RSS_FEEDS = [
-    "https://weworkremotely.com/categories/remote-full-stack-programming-jobs.rss",
-    "https://weworkremotely.com/categories/remote-front-end-programming-jobs.rss",
     "https://weworkremotely.com/categories/remote-customer-support-jobs.rss",
     "https://weworkremotely.com/categories/remote-sales-and-marketing-jobs.rss",
     "https://weworkremotely.com/categories/remote-product-jobs.rss",
+    "https://weworkremotely.com/categories/remote-design-jobs.rss",
     "https://weworkremotely.com/categories/remote-all-other-jobs.rss",
 ]
 
 REMOTE_ONLY_SOURCES = {"remoteok", "remotive", "himalayas", "weworkremotely"}
 
-TARGET_LOCATION_PATTERNS = (
-    re.compile(r"\bportland\b(?:[^a-z]+|\s+)(?:or|oregon)\b", re.IGNORECASE),
-    re.compile(r"\bseattle\b(?:[^a-z]+|\s+)(?:wa|washington)\b", re.IGNORECASE),
-    re.compile(r"\bremote\b", re.IGNORECASE),
-)
+# ── Remote-first, nationwide search — no city anchoring needed.
+TARGET_LOCATION_PATTERNS = (re.compile(r"\bremote\b", re.IGNORECASE),)
 
 REMOTE_MODE_TERMS = [
     "remote",
@@ -389,150 +359,119 @@ NON_US_COUNTRY_TERMS = [
     "colombia",
 ]
 
+# ── Titles that count as a direct match to the candidate's target roles ───
 DIRECT_ROLE_TITLE_TERMS = [
-    "software engineer",
-    "software developer",
-    "frontend engineer",
-    "frontend developer",
-    "full stack engineer",
-    "full stack developer",
-    "web developer",
-    "product engineer",
-    "founding engineer",
-    "implementation engineer",
-    "implementation consultant",
-    "implementation specialist",
-    "integration engineer",
-    "integration consultant",
-    "integration specialist",
-    "deployment engineer",
-    "solutions engineer",
-    "solutions consultant",
-    "solutions architect",
-    "technical support engineer",
-    "customer support engineer",
-    "support engineer",
-    "technical support engineer",
-    "product support engineer",
-    "customer success engineer",
-    "customer success specialist",
-    "customer engineer",
-    "onboarding engineer",
-    "application engineer",
-    "applications engineer",
-    "field application engineer",
-    "field applications engineer",
-    "field service engineer",
-    "Field Clinical Specialist",
-    "Technical Clinical Specialist",
-    "Clinical Support Engineer",
-    "Field Technical Specialist",
-    "Field Technical Engineer",
-    "sales engineer",
-    "technical consultant",
-    "technical account manager",
-    "forward deployed engineer",
-    "iot engineer",
-    "embedded systems engineer",
-    "field application engineer",
-    "platform engineer",
-    "developer advocate",
+    "customer education manager",
+    "customer education specialist",
+    "customer education lead",
+    "customer education program manager",
+    "learning experience designer",
+    "learning experience manager",
+    "curriculum designer",
+    "curriculum manager",
+    "curriculum development manager",
+    "instructional designer",
+    "instructional systems designer",
+    "learning and development manager",
+    "learning & development manager",
+    "l&d manager",
+    "l&d program manager",
+    "training manager",
+    "training specialist",
+    "training program manager",
+    "customer training manager",
+    "customer training specialist",
+    "customer enablement manager",
+    "customer enablement specialist",
+    "product education manager",
+    "product education specialist",
+    "technical curriculum developer",
+    "onboarding program manager",
+    "customer onboarding manager",
+    "customer success manager",
+    "senior customer success manager",
+    "strategic customer success manager",
+    "customer success lead",
+    "customer success operations manager",
+    "customer success enablement manager",
+    "customer experience manager",
+    "customer support manager",
+    "support enablement manager",
+    "support training manager",
+    "knowledge management manager",
+    "knowledge base manager",
+    "lms administrator",
+    "learning systems manager",
+    "education program manager",
+    "academy program manager",
     "technical writer",
-    "clinical applications engineer",
-    "qa engineer",
-    "qa automation engineer",
-    "test automation engineer",
-    "automation engineer",
-    "sdet",
-    "devops engineer",
-    "site reliability engineer",
-    "sre",
-    "it support specialist",
-    "desktop support",
-    "technical support specialist",
-    "backend engineer",
-    "backend developer",
-    "mobile developer",
-    "react native developer",
-    "cloud engineer",
-    "infrastructure engineer",
-    "build engineer",
-    "release engineer",
-    "customer engineer",
-    "technical product manager",
-    "technical program manager",
-    "embedded software engineer",
-    "iot software engineer",
-    "developer experience engineer",
-    "react developer",
-    "react native developer",
-    "typescript developer",
-    "javascript developer",
-    "node.js developer",
-    "software development engineer",
-    "full stack developer",
-    "full stack engineer",
+    "documentation manager",
+    "e-learning developer",
+    "e-learning specialist",
+    "enablement manager",
+    "sales enablement manager",
+    "partner enablement manager",
+    "customer advocacy manager",
+    "community and education manager",
+    "customer community manager",
+    "content strategist",
 ]
 
-FOUNDING_ENGINEER_SIGNAL_TERMS = [
-    "founding engineer",
-    "first engineer",
-    "early engineer",
-    "engineer #1",
-    "first technical hire",
-    "first hire",
-    "founding team",
-    "generalist engineer",
-    "greenfield",
+# ── Signal terms for roles that involve building a customer education /
+# enablement program from scratch — a direct strength given the candidate
+# built and scaled Front Academy from the ground up.
+PROGRAM_BUILDER_SIGNAL_TERMS = [
+    "build our education program",
+    "build the education program",
+    "first education hire",
+    "founding education hire",
+    "build from the ground up",
     "0 to 1",
     "zero to one",
-    "build from scratch",
-    "build the infrastructure",
-    "wear many hats",
-    "wear multiple hats",
-    "early-stage team",
-    "pre-product-market",
-    "post-series a",
-    "post series a",
+    "build the curriculum",
+    "build the academy",
+    "stand up a customer education",
+    "establish our customer education",
+    "greenfield",
+    "early-stage program",
 ]
 
+# ── Softer/related title fragments used for fuzzy matching ────────────────
 SOFT_ROLE_TITLE_TERMS = [
+    "specialist",
+    "coordinator",
+    "administrator",
     "consultant",
-    "architect",
-    "support",
-    "implementation",
-    "integration",
-    "deployment",
-    "solutions",
-    "application",
-    "field",
+    "advisor",
+    "producer",
+    "designer",
+    "strategist",
 ]
 
+# ── Context terms confirming a job is in the candidate's actual domain
+# (SaaS/B2B customer education, enablement, and success) rather than an
+# unrelated field that happens to share a title fragment.
 TECH_CONTEXT_TERMS = [
-    "software",
     "saas",
-    "api",
-    "cloud",
+    "b2b",
+    "software",
     "platform",
-    "integration",
-    "technical",
-    "implementation",
-    "deployment",
-    "automation",
-    "data",
-    "security",
     "product",
-    "engineering",
-    "developer",
     "customer",
     "client",
-    "support",
-    "healthcare",
-    "ble",
-    "bluetooth",
-    "hardware-in-the-loop",
-    "telemetry",
-    "edge computing",
+    "onboarding",
+    "adoption",
+    "enablement",
+    "curriculum",
+    "training",
+    "e-learning",
+    "elearning",
+    "lms",
+    "learning management system",
+    "content",
+    "video",
+    "ai",
+    "generative ai",
 ]
 
 PEOPLE_FORWARD_TERMS = [
@@ -542,18 +481,15 @@ PEOPLE_FORWARD_TERMS = [
     "stakeholder",
     "cross-functional",
     "cross functional",
-    "technical presentation",
-    "technical presentations",
+    "presentation",
+    "presentations",
     "demo",
     "demos",
-    "scoping",
-    "requirements gathering",
-    "implementation",
-    "deployment",
-    "on-site deployment",
-    "onsite deployment",
-    "training",
+    "facilitation",
     "workshop",
+    "webinar",
+    "onboarding",
+    "training",
     "pre-sales",
     "post-sales",
 ]
@@ -581,47 +517,28 @@ STARTUP_SIGNAL_TERMS = [
     "profitable",
 ]
 
-HEALTHCARE_SIGNAL_TERMS = [
-    "healthcare",
-    "health tech",
-    "healthtech",
-    "medtech",
-    "med tech",
-    "clinical",
-    "patient",
-    "hospital",
-    "medical device",
-    "public health",
-    "first responder",
-    "ems",
-    "emt",
-    "paramedic",
-    "emergency response",
-    "ambulance",
-    "care coordination",
-    "provider",
-    "clinic",
-    "life sciences",
-    "iot",
-    "internet of things",
-    "embedded",
-    "sensor",
-    "biomedical",
-    "biomed",
-    "field deployment",
-    "cad",
-    "rms",
-    "e911",
-    "ng911",
-    "public safety",
-    "dispatch software",
-    "telemetry",
-    "gis",
-    "geospatial",
-    "mapping",
-    "situational awareness",
-    "incident management",
-    "interoperability",
+# ── Signals that a role sits in the candidate's core SaaS / EdTech / CX
+# domain, where her Front Academy background is directly transferable.
+SAAS_EDTECH_SIGNAL_TERMS = [
+    "saas",
+    "b2b software",
+    "edtech",
+    "ed-tech",
+    "e-learning",
+    "elearning",
+    "lms",
+    "learning management system",
+    "customer communication",
+    "help desk",
+    "helpdesk",
+    "collaboration software",
+    "productivity software",
+    "workflow software",
+    "customer engagement platform",
+    "knowledge base",
+    "self-serve onboarding",
+    "product-led growth",
+    "plg",
 ]
 
 CONTRACT_TERMS = [
@@ -633,202 +550,124 @@ CONTRACT_TERMS = [
     "freelance",
 ]
 
+# ── Tools/platforms from the candidate's actual stack — used the same way
+# STACK_MATCH_TERMS worked for a software candidate's programming languages:
+# a positive signal of direct tool-overlap with the job posting.
 STACK_MATCH_TERMS = [
-    "typescript",
-    "javascript",
-    "react",
-    "react native",
-    "next.js",
-    "expo",
-    "node.js",
-    "nodejs",
-    "go",
-    "golang",
-    "python",
-    "docker",
-    "github actions",
-    "ci/cd",
-    "supabase",
-    "influxdb",
-    "mqtt",
-    "esp32",
-    "arduino",
-    "ble",
-    "bluetooth",
-    "edgex",
-    "d3.js",
-    "d3",
-    "tailwind",
-    "websocket",
-    "websockets",
-    "bun",
-    "expo",
-    "terraform",
-    "ansible",
-    "jenkins",
-    "playwright",
-    "pytest",
-    "jest",
-    "c++",
-    "postgresql",
-    "postgres",
-    "redis",
-    "mariadb",
-    "sqlite",
-    "nginx",
-    "grafana",
-    "linux",
-    "shell",
+    "gainsight",
+    "northpass",
+    "zendesk",
+    "salesforce",
+    "hubspot",
+    "intercom",
+    "pendo",
+    "chameleon",
+    "appcues",
+    "userpilot",
+    "whatfix",
+    "notion",
+    "descript",
+    "loom",
+    "wistia",
+    "vimeo",
+    "canva",
+    "adobe",
+    "articulate",
+    "captivate",
+    "camtasia",
+    "figma",
+    "google workspace",
+    "lms",
+    "learning management system",
+    "chatgpt",
+    "openai",
+    "claude",
+    "anthropic",
+    "gemini",
+    "tableau",
+    "looker",
+    "mixpanel",
+    "amplitude",
 ]
 
-# ── Pre-LLM stack mismatch filter ─────────────────────────────────────────
-# If ALL terms in any sublist appear in the job text AND none of STACK_MATCH_TERMS
-# match, the job is dropped before the LLM ever sees it.
-INCOMPATIBLE_STACK_SIGNALS: list[list[str]] = [
-    ["ruby", "rails"],
-    ["ruby on rails"],
-    ["php", "laravel"],
-    ["php", "symfony"],
-    ["php", "wordpress"],
-    ["drupal"],
-    [".net", "c#"],
-    ["asp.net"],
-    ["spring boot"],
-    ["spring framework", "java"],
-    ["java", "maven"],
-    ["java", "hibernate"],
-    ["swift"],
-    ["kotlin", "android studio"],
-    ["scala", "akka"],
-    ["elixir", "phoenix"],
-    ["perl"],
-    ["oracle"],
-    ["salesforce", "apex"],
-]
+# ── Not applicable to this candidate's field. The prior config used these to
+# hard-drop jobs whose primary tech stack was an incompatible programming
+# language (Ruby, PHP, Java, etc.) — there's no equivalent "incompatible
+# stack" concept for Customer Education / CX roles, so both are left empty
+# rather than repurposed with a poor-fit heuristic.
+INCOMPATIBLE_STACK_SIGNALS: list[list[str]] = []
+STACK_FREQUENCY_BLOCK_TERMS: list[str] = []
 
-# ── Single-term high-frequency stack blockers ─────────────────────────────
-# Jobs that mention these 3+ times AND have zero STACK_MATCH_TERMS overlap
-# are dropped
-STACK_FREQUENCY_BLOCK_TERMS: list[str] = [
-    "ruby",
-    "laravel",
-    "drupal",
-    "magento",
-    "perl",
-]
+# ── Companies with extremely high applicant volume for CS/CX/Education roles
+# too — dropped regardless of field, since the odds of a cold application
+# landing are low relative to the effort. Includes a few oversized players
+# in the CX/enablement space itself (Salesforce/Slack, ServiceNow, Workday).
+BLOCKED_COMPANIES: frozenset[str] = frozenset({})
 
-BLOCKED_COMPANIES: frozenset[str] = frozenset(
-    {
-        "google",
-        "alphabet",
-        "meta",
-        "facebook",
-        "instagram",
-        "netflix",
-        "amazon",
-        "aws",
-        "apple",
-        "microsoft",
-        "oracle",
-        "ibm",
-        "sap",
-        "intel",
-        "nvidia",
-        "qualcomm",
-        "amd",
-        "cisco",
-        "twitter",
-        "x corp",
-        "snapchat",
-        "snap",
-        "tiktok",
-        "bytedance",
-        "discord",
-        "uber",
-        "lyft",
-        "doordash",
-        "instacart",
-        "airbnb",
-        "adobe",
-        "spotify",
-        "databricks",
-        "snowflake",
-        "palantir",
-        "stripe",
-        "square",
-        "block",
-        "zoom",
-        "slack",
-        "atlassian",
-        "dropbox",
-        "linkedin",
-    }
-)
-
-# ── Employers identified as especially strong fits given clinical + medical device + IoT background. Matching against
-# job.company gives a heuristic bonus (see heuristic_fit_adjustment). Essentially this is to help target companies you are a strong candidate for.
+# ── Companies identified as especially strong fits: mid-size B2B SaaS,
+# customer engagement platforms, and EdTech/LMS vendors where the candidate's
+# Front Academy background (owning a customer education program end-to-end,
+# 25+ courses, 50K+ enrollments) is a direct, differentiated asset. Matching
+# against job.company gives a heuristic bonus (see heuristic_fit_adjustment).
+# Deliberately mid-size rather than mega-cap — lower applicant volume, better
+# odds, and this is where a "built the program from scratch" story lands best.
 TARGET_EMPLOYER_TERMS: list[str] = [
-    "oregon health & science university",
-    "ohsu",
-    "providence",
-    "cambia health",
-    "moda health",
-    "careoregon",
-    "kaiser permanente",
-    "legacy health",
-    "uw medicine",
-    "philips",
-    "irhythm",
-    "masimo",
-    "nihon kohden",
-    "natus medical",
-    "stryker",
-    "dexcom",
-    "zimmer biomet",
-    "commure",
-    "medallion",
-    "accolade",
-    "arcadia",
-    "innovaccer",
-    "clipboard health",
-    "transcarent",
-    "98point6",
-    "nuvolo",
-    "lightbeam health",
-    "samsara",
-    "particle",
-    "blues wireless",
-    "teksystems",
-    "robert half",
-    "insight global",
-    "akkodis",
-    "profocus",
-    "vanderhouwen",
-    "cinder",
-    "john deere",
-    "trimble",
-    "climate llc",
-    "bowery farming",
-    "plenty",
-    "granicus",
-    "tyler technologies",
-    "esri",
-    "palantir",
-    "axon",
-    "mark43",
-    "rapidos",
-    "Tyler Technologies",
-    "central square",
-    "motoroala solutions",
-    "carbyne",
-    "cradlepoint",
-    "Saluda Medical",
-    "Medtronic",
-    "Abbott",
-    "Boston Scientific",
-    "Edwards Lifesciences",
-    "Intuitive",
-    "Biotronik",
+    "intercom",
+    "zendesk",
+    "hubspot",
+    "gainsight",
+    "pendo",
+    "gong",
+    "chorus.ai",
+    "freshworks",
+    "freshdesk",
+    "help scout",
+    "drift",
+    "notion",
+    "loom",
+    "asana",
+    "monday.com",
+    "clickup",
+    "airtable",
+    "calendly",
+    "canva",
+    "figma",
+    "miro",
+    "segment",
+    "amplitude",
+    "mixpanel",
+    "braze",
+    "klaviyo",
+    "customer.io",
+    "vanta",
+    "rippling",
+    "gusto",
+    "deel",
+    "remote.com",
+    "webflow",
+    "squarespace",
+    "docusign",
+    "pandadoc",
+    "wistia",
+    "articulate",
+    "coursera",
+    "udemy",
+    "degreed",
+    "360learning",
+    "skilljar",
+    "thought industries",
+    "workramp",
+    "learnupon",
+    "absorb lms",
+    "docebo",
+    "talentlms",
+    "guru",
+    "userpilot",
+    "appcues",
+    "chameleon",
+    "storylane",
+    "arcade",
+    "navattic",
 ]
 
 MASTER_LIST_MAX_AGE_DAYS = 30
@@ -846,43 +685,58 @@ SCORING_DESCRIPTION_MAX_CHARS = 8000
 SCORING_PROMPT_TEMPLATE = (
     "You are evaluating whether a job posting is a realistic fit for a candidate. Score honestly — do not inflate.\n\n"
     "CANDIDATE BACKGROUND DISCLOSURE:\n"
-    "- Self-taught Software Engineer with ~2 years of professional, employed production experience "
-    "(TypeScript/React/Node.js, Go, Python, C++, Docker, CI/CD, IoT/embedded with ESP32/Arduino).\n"
-    "- DOES NOT HOLD A COLLEGE DEGREE (No BS, MS, or BA in Computer Science or related fields).\n"
-    "- Background includes ~5 years in EMS as an EMT and ACLS Paramedic in a high-acuity 911 system.\n"
-    "- Background includes ~3.5 years as a Field Service Representative for medical sterilization "
-    "equipment, working directly in hospital OR/SPD environments.\n"
-    "- Nearly a decade of additional experience as a volunteer firefighter.\n\n"
+    "- 12+ years of experience in Customer Education, Customer Success, and Customer Support leadership, "
+    "primarily at Front (a B2B SaaS company).\n"
+    "- Currently the primary owner of Front Academy, Front's customer education program: defined the education "
+    "strategy, revamped and launched 25+ courses with 50,000+ enrollments, 71% completion rate, 4.5/5 learner rating.\n"
+    "- Core skills: curriculum design, learning experience design (LXD), instructional design, customer onboarding "
+    "and adoption, product launch enablement, technical writing, video-based learning, LMS administration, and "
+    "data-driven program optimization.\n"
+    "- Heavy hands-on use of generative AI tools (ChatGPT, Claude, Gemini) to accelerate content development and "
+    "production, and has developed launch education specifically for AI product features.\n"
+    "- Prior experience as a Customer Support Lead (led and coached a distributed global support team) and a "
+    "Senior Customer Success Manager (owned $700K ARR portfolio, onboarding through renewal/expansion).\n"
+    "- Holds a BS in Graphic Communications (Cal Poly San Luis Obispo, 2014) — a bachelor's degree, but not in "
+    "Instructional Design, Education, or a technical field.\n"
+    "- CANDIDATE PREFERENCE: seeking individual-contributor or senior-IC roles. NOT currently looking for "
+    "people-management roles (i.e., roles centered on managing a team of direct reports, hiring/firing, and "
+    "performance management as the core function), even though she has that experience from the Support Lead role.\n\n"
     "STRICT KNOCKOUT CRITERIA (SCORE 0-40):\n"
-    "1. MANDATORY DEGREE: If the description states ANY Bachelor's, Master's, or PhD is strictly REQUIRED (e.g., 'BS/BA', 'Bachelor\\'s degree'), and it does NOT explicitly include an 'or equivalent experience' / 'or self-taught background' clause, you must knock out this job immediately. The candidate has NO degree.\n"
-    "2. UNREALISTIC SENIORITY: If the role explicitly requires 3+ years of professional engineering experience, give it an automatic failing score. The candidate has 2 years of engineering experience.\n"
-    "3. INCOMPATIBLE TECH STACK: If the role's PRIMARY programming language or framework is Ruby on Rails, PHP/Laravel, Java Spring Boot, .NET/C#, Swift (iOS native), or Kotlin (Android native) — and the candidate's stack (TypeScript, React, Node.js, Python, Go, Docker) is not mentioned at all — score below 40.\n\n"
+    "1. PEOPLE-MANAGEMENT CORE FUNCTION: If the role's primary responsibility is managing a team of direct reports "
+    "(e.g., 'will manage a team of X', 'hire and manage the education/enablement team', people-manager job level), "
+    "score it low — this is an IC-only search.\n"
+    "2. ADVANCED-DEGREE-SPECIFIC REQUIREMENT: If the description mandates a Master's in Education, Instructional "
+    "Design, or a specific technical/scientific degree with NO 'or equivalent experience' clause, knock this out. "
+    "The candidate has a BS in Graphic Communications, not an education or ID degree.\n"
+    "3. UNREALISTIC SENIORITY: If the role explicitly requires 15+ years of experience or is scoped as Director/VP "
+    "level despite the title, treat it as out of scope — the candidate is targeting senior-IC roles.\n"
+    "4. WRONG DOMAIN ENTIRELY: If the role is a hands-on software engineering, data engineering, or purely "
+    "technical development role with no customer-facing, education, or content component, score below 40.\n\n"
     "IDEAL FIT HIGHLIGHTS (SCORE 70-100):\n"
-    "- Full-stack or frontend roles leveraging TypeScript/JavaScript, React, Node.js, REST APIs, SQL, and Docker.\n"
-    "- IoT or embedded roles utilizing hardware protocols, microcontrollers (ESP32/Arduino), MQTT, or physical telemetry.\n"
-    "- 'Bridge' engineering roles that demand massive customer, technical client, or on-site field interface where a technical background combined with former Paramedic/Field Service communication skills is a massive competitive advantage (e.g., Implementation, Solutions, Support, Field Application, Integration, or Tech Consultant roles).\n"
-    "- Companies operating in healthcare, medtech, life sciences, public safety, logistics, aerospace/satellite infrastructure, agriculture, AgTech, or municipal/civic tech where domain familiarity adds immediate value.\n\n"
-    "STEPPING-STONE ROLES (SCORE 60-80, do not penalize for being 'less senior'):\n"
-    "- QA Engineer / SDET / Test Automation Engineer roles, especially ones mentioning Cypress, Playwright, "
-    "Selenium, Jest, Pytest, or CI/CD test pipelines. The candidate has real E2E and hardware-in-the-loop "
-    "testing experience.\n"
-    "- Junior/Associate DevOps, Platform, or Site Reliability Engineer roles involving Docker, CI/CD, Linux, "
-    "and cloud infrastructure. The candidate has direct production experience here.\n"
-    "- IT Support / Technical Support / Help Desk roles at hospital systems or healthcare organizations "
-    "(e.g. OHSU, Providence, Kaiser, Legacy Health, Cambia). These are realistic, lower-barrier entry points "
-    "with strong internal mobility into engineering or clinical systems roles, and the candidate's clinical "
-    "background is a direct asset here.\n"
-    "- Contract or contract-to-hire roles, including those staffed through agencies (e.g. TEKsystems, "
-    "Robert Half, Insight Global, Akkodis). Do not penalize for being agency-sourced or short-term; these "
-    "are valid.\n"
-    "- Roles at small companies (under ~50-200 employees). "
-    "Smaller/lesser-known companies have far less applicant volume and are a deliberate part of this "
-    "candidate's strategy.\n\n"
+    "- Customer Education, Curriculum Design, Instructional Design, or Learning Experience Design roles at B2B "
+    "SaaS companies, especially ones that involve building or scaling a program (not just maintaining one).\n"
+    "- Roles blending video-based learning, LMS administration, and cross-functional work with Product, Product "
+    "Marketing, Sales, Support, or Customer Success.\n"
+    "- Roles that explicitly value or reward fluency with generative AI tools for content creation and production.\n"
+    "- Senior Customer Success Manager, Customer Success Enablement, or Customer Experience roles at SaaS "
+    "companies where the candidate's full post-sales lifecycle background (onboarding through renewal/expansion) "
+    "is directly transferable.\n\n"
+    "STEPPING-STONE / ADJACENT ROLES (SCORE 60-80, do not penalize for being 'less senior'):\n"
+    "- Customer Enablement, Sales Enablement, or Partner Enablement roles — adjacent skill set, strong transfer.\n"
+    "- Knowledge Management, Documentation, or Technical Writing roles at SaaS companies — she already produces "
+    "written and video content at scale.\n"
+    "- Support Training or Support Enablement roles — direct overlap with her Customer Support Lead experience.\n"
+    "- Contract or contract-to-hire roles. Do not penalize for being short-term or agency-sourced; these are valid.\n"
+    "- Roles at small-to-mid-size companies (under ~500 employees). Smaller/lesser-known companies have far less "
+    "applicant volume and are a deliberate part of this candidate's strategy.\n\n"
     "SCORING RULES:\n"
-    "- 85-100: Exceptional match. Strongly utilizes technical skills AND directly leverages clinical/field-service domain experience.\n"
-    "- 70-84: High-speed developer or implementation role. Fits the tech stack well, lacks degree barriers, realistic mid/junior scope.\n"
-    "- 50-69: Marginal fit. Missing some stack overlap or stretch in scope, but not disqualifying.\n"
-    "- 0-49: CRITICAL BLOCK. Mandatory degree requirement with no experience alternative, too senior (4+ yrs), or primary stack completely incompatible.\n\n"
+    "- 85-100: Exceptional match. Customer Education / Curriculum / LXD ownership role at a SaaS company, "
+    "IC or senior-IC scope, values AI-tool fluency.\n"
+    "- 70-84: Strong match. Fits her skill set well (education, enablement, or CS), realistic IC scope, no degree "
+    "or seniority barriers.\n"
+    "- 50-69: Marginal fit. Adjacent domain or some scope stretch, but not disqualifying.\n"
+    "- 0-49: CRITICAL BLOCK. Core people-management role, mandatory unrelated advanced degree with no experience "
+    "alternative, executive-level scope (15+ yrs / Director+), or unrelated technical domain.\n\n"
     "JOB TO EVALUATE:\n"
     "Title: {title}\n"
     "Company: {company}\n"

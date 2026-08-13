@@ -5,20 +5,24 @@ Pipeline orchestration, filtering, LLM evaluation, file writing, and expiration 
 
 from __future__ import annotations
 
-import constants
-import re
+import argparse
 import csv
 import json
 import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from typing import Any
-import argparse
-import json
+
+import constants
 import ollama
 import requests
 from pydantic import ValidationError
+
+import config_runtime
+
+config_runtime.load_runtime_config()
 
 from jobs_core import (
     _BLOCKED_COMPANY_RE,
@@ -206,10 +210,11 @@ def is_target_location(job: Job) -> bool:
     if any(t in f" {location_text} " for t in constants.NON_US_COUNTRY_TERMS):
         return False
 
-    # ── Physical match: Portland, OR or Seattle, WA ───────────────────────────
-    if constants.TARGET_LOCATION_PATTERNS[0].search(location_text):  # portland
-        return True
-    if constants.TARGET_LOCATION_PATTERNS[1].search(location_text):  # seattle
+    # ── Physical match: remote-first nationwide search, no city anchoring ────
+    # (Previously hard-matched Portland/Seattle; candidate now targets remote
+    # roles anywhere in the US, so location fit is decided entirely by the
+    # remote-detection logic below.)
+    if constants.TARGET_LOCATION_PATTERNS[0].search(location_text):  # remote
         return True
 
     is_remote_src = job.source in constants.REMOTE_ONLY_SOURCES
@@ -291,9 +296,12 @@ def heuristic_fit_adjustment(job: Job) -> tuple[int, list[str]]:
     if any(t in blob for t in constants.STARTUP_SIGNAL_TERMS):
         adj += 5
         signals.append("startup / small-team")
-    if any(t in blob for t in constants.HEALTHCARE_SIGNAL_TERMS):
+    if any(t in blob for t in constants.SAAS_EDTECH_SIGNAL_TERMS):
         adj += 5
-        signals.append("healthcare / public-safety domain")
+        signals.append("SaaS / EdTech domain")
+    if any(t in blob for t in constants.PROGRAM_BUILDER_SIGNAL_TERMS):
+        adj += 5
+        signals.append("0-to-1 program builder fit")
 
     company_l = normalize_text(job.company)
     if any(t in company_l for t in constants.TARGET_EMPLOYER_TERMS):
@@ -308,7 +316,7 @@ def heuristic_fit_adjustment(job: Job) -> tuple[int, list[str]]:
 
     if constants.PREFERRED_EXPERIENCE_RE.search(normalize_text(job.description)):
         adj += 4
-        signals.append("<=3 years requested")
+        signals.append("5-15 yrs experience range match")
 
     return adj, list(dict.fromkeys(signals))
 
@@ -459,7 +467,13 @@ def read_resume() -> str:
         with open(path, "r", encoding="utf-8") as f:
             if text := f.read().strip():
                 return text
-    return "Software engineer with Python, JavaScript/TypeScript, React, Node.js, APIs, SQL, Docker, CI/CD, IoT/embedded systems (MQTT, Arduino, ESP32), field service, and healthcare/EMS background."
+    return (
+        "Customer Education, Learning Experience & Curriculum leader with 12+ years of experience "
+        "in customer education, customer success, and customer support leadership at B2B SaaS "
+        "companies. Owns Front Academy end-to-end (curriculum design, LMS administration, "
+        "video-based learning, onboarding/adoption enablement, generative AI-assisted content "
+        "production). BS Graphic Communications, Cal Poly San Luis Obispo."
+    )
 
 
 def parse_resume_skills(text: str) -> list[str]:
@@ -487,52 +501,13 @@ def parse_resume_skills(text: str) -> list[str]:
 
 
 def score_with_ollama(resume_text: str, job: Job) -> LLMScore:
-    prompt = (
-        "You are evaluating whether a job posting is a realistic fit for a candidate. Score honestly — do not inflate.\n\n"
-        "CANDIDATE BACKGROUND DISCLOSURE:\n"
-        "- Self-taught Software Engineer with ~2 years of professional, employed production experience "
-        "(TypeScript/React/Node.js, Go, Python, C++, Docker, CI/CD, IoT/embedded with ESP32/Arduino).\n"
-        "- DOES NOT HOLD A COLLEGE DEGREE (No BS, MS, or BA in Computer Science or related fields).\n"
-        "- Background includes ~5 years in EMS as an EMT and ACLS Paramedic in a high-acuity 911 system.\n"
-        "- Background includes ~3.5 years as a Field Service Representative for medical sterilization "
-        "equipment, working directly in hospital OR/SPD environments.\n"
-        "- Nearly a decade of additional experience as a volunteer firefighter.\n\n"
-        "STRICT KNOCKOUT CRITERIA (SCORE 0-40):\n"
-        "1. MANDATORY DEGREE: If the description states ANY Bachelor's, Master's, or PhD is strictly REQUIRED (e.g., 'BS/BA', 'Bachelor\\'s degree'), and it does NOT explicitly include an 'or equivalent experience' / 'or self-taught background' clause, you must knock out this job immediately. The candidate has NO degree.\n"
-        "2. UNREALISTIC SENIORITY: If the role explicitly requires 3+ years of professional engineering experience, give it an automatic failing score. The candidate has 2 years of engineering experience.\n"
-        "3. INCOMPATIBLE TECH STACK: If the role's PRIMARY programming language or framework is Ruby on Rails, PHP/Laravel, Java Spring Boot, .NET/C#, Swift (iOS native), or Kotlin (Android native) — and the candidate's stack (TypeScript, React, Node.js, Python, Go, Docker) is not mentioned at all — score below 40.\n\n"
-        "IDEAL FIT HIGHLIGHTS (SCORE 70-100):\n"
-        "- Full-stack or frontend roles leveraging TypeScript/JavaScript, React, Node.js, REST APIs, SQL, and Docker.\n"
-        "- IoT or embedded roles utilizing hardware protocols, microcontrollers (ESP32/Arduino), MQTT, or physical telemetry.\n"
-        "- 'Bridge' engineering roles that demand massive customer, technical client, or on-site field interface where a technical background combined with former Paramedic/Field Service communication skills is a massive competitive advantage (e.g., Implementation, Solutions, Support, Field Application, Integration, or Tech Consultant roles).\n"
-        "- Companies operating in healthcare, medtech, life sciences, public safety, logistics, aerospace/satellite infrastructure, agriculture, AgTech, or municipal/civic tech where domain familiarity adds immediate value.\n\n"
-        "STEPPING-STONE ROLES (SCORE 60-80, do not penalize for being 'less senior'):\n"
-        "- QA Engineer / SDET / Test Automation Engineer roles, especially ones mentioning Cypress, Playwright, "
-        "Selenium, Jest, Pytest, or CI/CD test pipelines. The candidate has real E2E and hardware-in-the-loop "
-        "testing experience.\n"
-        "- Junior/Associate DevOps, Platform, or Site Reliability Engineer roles involving Docker, CI/CD, Linux, "
-        "and cloud infrastructure. The candidate has direct production experience here.\n"
-        "- IT Support / Technical Support / Help Desk roles at hospital systems or healthcare organizations "
-        "(e.g. OHSU, Providence, Kaiser, Legacy Health, Cambia). These are realistic, lower-barrier entry points "
-        "with strong internal mobility into engineering or clinical systems roles, and the candidate's clinical "
-        "background is a direct asset here.\n"
-        "- Contract or contract-to-hire roles, including those staffed through agencies (e.g. TEKsystems, "
-        "Robert Half, Insight Global, Akkodis). Do not penalize for being agency-sourced or short-term; these "
-        "are validr.\n"
-        "- Roles at small companies (under ~50-200 employees)."
-        "Smaller/lesser-known companies have far less applicant volume and are a deliberate part of this "
-        "candidate's strategy.\n\n"
-        "SCORING RULES:\n"
-        "- 85-100: Exceptional match. Strongly utilizes technical skills AND directly leverages clinical/field-service domain experience.\n"
-        "- 70-84: High-speed developer or implementation role. Fits the tech stack well, lacks degree barriers, realistic mid/junior scope.\n"
-        "- 50-69: Marginal fit. Missing some stack overlap or stretch in scope, but not disqualifying.\n"
-        "- 0-49: CRITICAL BLOCK. Mandatory degree requirement with no experience alternative, too senior (4+ yrs), or primary stack completely incompatible.\n\n"
-        f"JOB TO EVALUATE:\n"
-        f"Title: {job.title}\n"
-        f"Company: {job.company}\n"
-        f"Location: {job.location}\n"
-        f"Employment Type: {job.employment_type or 'Unknown'}\n"
-        f"Job Description Snippet:\n{job.description[:6000]}\n"
+    max_chars = constants.SCORING_DESCRIPTION_MAX_CHARS
+    prompt = constants.SCORING_PROMPT_TEMPLATE.format(
+        title=job.title,
+        company=job.company,
+        location=job.location,
+        employment_type=job.employment_type or "Unknown",
+        description=job.description[:max_chars],
     )
 
     resp = ollama.chat(
@@ -541,13 +516,11 @@ def score_with_ollama(resume_text: str, job: Job) -> LLMScore:
         messages=[
             {
                 "role": "system",
-                "content": "You are a strict, objective recruiter matching profiles against job descriptions. Output valid JSON only with 'score' and 'reason'.",
+                "content": constants.SCORING_SYSTEM_PROMPT,
             },
             {
                 "role": "user",
-                "content": prompt.replace(
-                    job.description[:6000], job.description[:8000]
-                ),
+                "content": prompt,
             },
         ],
         format={

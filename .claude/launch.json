@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "job-siphon-ui",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "cd ui && npm run dev -- --host 127.0.0.1 --port $PORT"],
+      "port": 5173,
+      "autoPort": true
+    }
+  ]
+}

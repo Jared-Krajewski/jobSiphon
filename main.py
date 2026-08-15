@@ -5,32 +5,41 @@ Pipeline orchestration, filtering, LLM evaluation, file writing, and expiration 
 
 from __future__ import annotations
 
-import constants
-import re
+import argparse
 import csv
 import json
 import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from typing import Any
-import argparse
-import json
+
+import anthropic
+import constants
 import ollama
+import openai
 import requests
 from pydantic import ValidationError
+
+import config_runtime
+
+config_runtime.load_runtime_config()
 
 from jobs_core import (
     _BLOCKED_COMPANY_RE,
     Job,
     LLMScore,
+    country_term_sets,
     init_db,
+    load_dismissed_urls,
     load_seen_urls,
     logger,
     normalize_job,
     normalize_text,
     passes_stack_filter,
     run_scrapers_parallel,
+    truncate_for_scoring,
     update_seen,
 )
 
@@ -149,7 +158,14 @@ def write_lists(
                 emp = (
                     f" | {r.get('employment_type')}" if r.get("employment_type") else ""
                 )
-                header = f"**{r.get('title', 'Untitled')}** \u2014 {r.get('company', 'Unknown')}{loc}{emp}"
+                sal = ""
+                if r.get("salary_min") or r.get("salary_max"):
+                    lo, hi = r.get("salary_min"), r.get("salary_max")
+                    currency = r.get("salary_currency") or "USD"
+                    sal_range = f"{lo}\u2013{hi}" if lo and hi and lo != hi else str(lo or hi)
+                    sal = f" | {currency} {sal_range}"
+                tier_tag = " _(possible match)_" if r.get("tier") == "maybe" else ""
+                header = f"**{r.get('title', 'Untitled')}**{tier_tag} \u2014 {r.get('company', 'Unknown')}{loc}{emp}{sal}"
                 snippet = r.get("description", "").strip()
                 snippet = (snippet[:160] + "\u2026") if len(snippet) > 160 else snippet
                 reason = " ".join(str(r.get("reason", "")).split())
@@ -164,13 +180,13 @@ def write_lists(
                     f.write(f"  Why it fits: {reason}\n")
                 f.write("\n")
 
-    if rows:
-        with open(csv_path, "w", newline="", encoding="utf-8") as f:
-            # Safely aggregate all possible keys to prevent missing-field errors
-            fieldnames = list(dict.fromkeys(k for row in rows for k in row))
-            writer = csv.DictWriter(f, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(rows)
+    # Always (re)write the CSV, even when empty, so a run that finds nothing
+    # doesn't leave a prior run's stale results on disk/in the UI.
+    fieldnames = list(dict.fromkeys(k for row in rows for k in row)) or constants.CSV_FIELDS
+    with open(csv_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 # =============================================================================
@@ -192,49 +208,69 @@ def is_blocked_title(title: str) -> bool:
 
 
 def is_blocked_company(company: str) -> bool:
+    if _BLOCKED_COMPANY_RE is None:
+        return False
     return bool(_BLOCKED_COMPANY_RE.search(company.lower().strip()))
+
+
+_REMOTE_LOCATION_RE = re.compile(r"\bremote\b", re.IGNORECASE)
+
+
+def _city_patterns() -> list[re.Pattern[str]]:
+    return [
+        re.compile(r"\b" + re.escape(normalize_text(city)) + r"\b", re.IGNORECASE)
+        for city in constants.JOBSPY_LOCATIONS
+        if city.strip()
+    ]
 
 
 def is_target_location(job: Job) -> bool:
     location_text = normalize_text(job.location)
+    title_text = normalize_text(job.title)
     desc_text = normalize_text(job.description[:1500])
-    combined = f"{location_text} {desc_text}".strip()
+    combined = f"{location_text} {title_text} {desc_text}".strip()
 
-    # ── Hard drop: explicit non-US country in the location field ─────────────
+    home_terms, foreign_terms = country_term_sets(constants.JOBSPY_COUNTRY)
+
+    # ── Hard drop: explicit foreign country in the location field ────────────
     # This MUST come before any "remote" pass-through, otherwise "Remote (UK)"
     # or "Remote, Europe" jobs sneak through on the \bremote\b pattern.
-    if any(t in f" {location_text} " for t in constants.NON_US_COUNTRY_TERMS):
+    if any(t in f" {location_text} " for t in foreign_terms):
         return False
 
-    # ── Physical match: Portland, OR or Seattle, WA ───────────────────────────
-    if constants.TARGET_LOCATION_PATTERNS[0].search(location_text):  # portland
+    # ── Physical match: literal "remote" in the location field or title (many
+    # boards — LinkedIn especially — only say "Remote" in the title, and
+    # LinkedIn postings are scraped without a description at all), or one of
+    # the candidate's target cities ───────────────────────────────────────────
+    if _REMOTE_LOCATION_RE.search(location_text) or _REMOTE_LOCATION_RE.search(title_text):
         return True
-    if constants.TARGET_LOCATION_PATTERNS[1].search(location_text):  # seattle
+    if any(pattern.search(location_text) for pattern in _city_patterns()):
         return True
 
     is_remote_src = job.source in constants.REMOTE_ONLY_SOURCES
-    has_us_only = any(t in normalize_text(combined) for t in constants.US_ONLY_TERMS)
+    has_home_only = any(t in normalize_text(combined) for t in home_terms)
     has_global = any(t in combined for t in constants.GLOBAL_REMOTE_TERMS)
     has_remote_kw = any(t in combined for t in constants.REMOTE_MODE_TERMS)
 
-    # ── JobSpy (indeed, google, linkedin): already US geo-targeted ───────────
-    # Don't require explicit "US only" language — these scrapers were given
-    # Portland/Seattle or is_remote=True with USA country codes. Just confirm
-    # there's a remote/hybrid/WFH signal somewhere in the posting.
+    # ── JobSpy (indeed, google, linkedin): already country geo-targeted ──────
+    # Don't require explicit home-country language — these scrapers were given
+    # the candidate's cities, or is_remote=True with the selected country code.
+    # Just confirm there's a remote/hybrid/WFH signal somewhere in the posting.
     if not is_remote_src:
         return has_remote_kw
 
     # ── Global remote sources (remoteok, remotive, himalayas, wwr) ───────────
-    # Explicit US targeting → eligible
-    if has_us_only:
+    # Explicit home-country targeting → eligible
+    if has_home_only:
         return True
 
-    # Worldwide/global → US candidates are accepted → pass
+    # Worldwide/global → candidate's country is accepted → pass
     if has_global:
         return True
 
-    # Non-US country anywhere in the description (without a US counter-signal)
-    if any(t in desc_text for t in constants.NON_US_COUNTRY_TERMS):
+    # Foreign country anywhere in the description (without a home-country
+    # counter-signal) → drop
+    if any(t in desc_text for t in foreign_terms):
         return False
 
     # Has a remote keyword and no exclusion signals → benefit of the doubt
@@ -251,6 +287,14 @@ def job_search_blob(job: Job) -> str:
                 job.location,
                 job.employment_type,
                 job.description[:2000],
+                # JobSpy-sourced structured fields (see Job/normalize_job) --
+                # curated by the source rather than free-text, so they give
+                # every keyword list below (TECH_CONTEXT_TERMS,
+                # SAAS_EDTECH_SIGNAL_TERMS, etc.) a cleaner signal than the
+                # raw description alone for jobs that have them.
+                job.job_level,
+                job.company_industry,
+                job.skills,
             ]
             if p
         )
@@ -291,9 +335,12 @@ def heuristic_fit_adjustment(job: Job) -> tuple[int, list[str]]:
     if any(t in blob for t in constants.STARTUP_SIGNAL_TERMS):
         adj += 5
         signals.append("startup / small-team")
-    if any(t in blob for t in constants.HEALTHCARE_SIGNAL_TERMS):
+    if any(t in blob for t in constants.SAAS_EDTECH_SIGNAL_TERMS):
         adj += 5
-        signals.append("healthcare / public-safety domain")
+        signals.append("SaaS / EdTech domain")
+    if any(t in blob for t in constants.PROGRAM_BUILDER_SIGNAL_TERMS):
+        adj += 5
+        signals.append("0-to-1 program builder fit")
 
     company_l = normalize_text(job.company)
     if any(t in company_l for t in constants.TARGET_EMPLOYER_TERMS):
@@ -308,15 +355,48 @@ def heuristic_fit_adjustment(job: Job) -> tuple[int, list[str]]:
 
     if constants.PREFERRED_EXPERIENCE_RE.search(normalize_text(job.description)):
         adj += 4
-        signals.append("<=3 years requested")
+        signals.append("5-15 yrs experience range match")
 
     return adj, list(dict.fromkeys(signals))
 
 
-def prefilter(jobs: list[Job], seen_urls: set[str]) -> list[Job]:
-    kept, company_counts = [], {}
+def passes_salary_filter(job: Job) -> bool:
+    """Drops a posting only when its OWN salary range is known and provably
+    doesn't overlap the candidate's configured SALARY_MIN/SALARY_MAX.
+
+    Most postings never disclose a salary at all -- those always pass, since
+    dropping them would collapse results rather than improve accuracy. Only
+    a posting that states a range outside the candidate's desired range gets
+    filtered.
+    """
+    desired_min = constants.SALARY_MIN or 0
+    desired_max = constants.SALARY_MAX or 0
+    if desired_min <= 0 and desired_max <= 0:
+        return True
+
+    job_min = job.salary_min if job.salary_min is not None else job.salary_max
+    job_max = job.salary_max if job.salary_max is not None else job.salary_min
+    if job_min is None or job_max is None:
+        return True
+
+    if desired_max > 0 and job_min > desired_max:
+        return False
+    if desired_min > 0 and job_max < desired_min:
+        return False
+    return True
+
+
+def prefilter(
+    jobs: list[Job], seen_urls: set[str], dismissed_urls: set[str] = frozenset()
+) -> tuple[list[Job], dict[str, int]]:
+    # Note: the per-company cap (MAX_PER_COMPANY) is deliberately NOT applied
+    # here -- see cap_per_company below, applied after rank_for_scoring so a
+    # prolific-posting company's best-fit roles survive instead of whichever
+    # ones happened to be scraped first.
+    kept = []
     counts = {
         "seen": 0,
+        "dismissed": 0,
         "blocked_title": 0,
         "low_signal": 0,
         "error_page": 0,
@@ -325,12 +405,16 @@ def prefilter(jobs: list[Job], seen_urls: set[str]) -> list[Job]:
         "experience": 0,
         "blocked_company": 0,
         "stack": 0,
+        "salary": 0,
         "company_cap": 0,
     }
 
     for job in jobs:
         if job.url in seen_urls:
             counts["seen"] += 1
+            continue
+        if job.url in dismissed_urls:
+            counts["dismissed"] += 1
             continue
         if is_blocked_title(job.title):
             counts["blocked_title"] += 1
@@ -369,24 +453,42 @@ def prefilter(jobs: list[Job], seen_urls: set[str]) -> list[Job]:
         if not passes_stack_filter(job):
             counts["stack"] += 1
             continue
-
-        ckey = job.company.lower().strip()
-        if company_counts.get(ckey, 0) >= constants.MAX_PER_COMPANY:
-            counts["company_cap"] += 1
+        if not passes_salary_filter(job):
+            counts["salary"] += 1
             continue
 
-        company_counts[ckey] = company_counts.get(ckey, 0) + 1
         kept.append(job)
 
     total_in = len(jobs)
     logger.info(
         f"Prefilter: {total_in} in → {len(kept)} kept  |  "
-        f"seen={counts['seen']}  title={counts['blocked_title']}  "
+        f"seen={counts['seen']}  dismissed={counts['dismissed']}  "
+        f"title={counts['blocked_title']}  "
         f"signal={counts['low_signal']}  location={counts['location']}  "
         f"experience={counts['experience']}  company={counts['blocked_company']}  "
-        f"stack={counts['stack']}  cap={counts['company_cap']}"
+        f"stack={counts['stack']}  salary={counts['salary']}"
     )
-    return kept
+    return kept, counts
+
+
+def cap_per_company(jobs: list[Job], max_per_company: int) -> tuple[list[Job], int]:
+    """Keeps at most `max_per_company` jobs per company, preferring earlier
+    entries in `jobs`.
+
+    Must be called on an already-ranked (best-first) list -- see main(),
+    which calls this right after rank_for_scoring(). Applying the cap before
+    ranking (the previous behavior) kept whichever postings happened to be
+    scraped first from a prolific-posting company, not the best-fitting ones.
+    """
+    kept, company_counts, dropped = [], {}, 0
+    for job in jobs:
+        ckey = job.company.lower().strip()
+        if company_counts.get(ckey, 0) >= max_per_company:
+            dropped += 1
+            continue
+        company_counts[ckey] = company_counts.get(ckey, 0) + 1
+        kept.append(job)
+    return kept, dropped
 
 
 def rank_for_scoring(jobs: list[Job], resume_skills: list[str]) -> list[Job]:
@@ -459,7 +561,13 @@ def read_resume() -> str:
         with open(path, "r", encoding="utf-8") as f:
             if text := f.read().strip():
                 return text
-    return "Software engineer with Python, JavaScript/TypeScript, React, Node.js, APIs, SQL, Docker, CI/CD, IoT/embedded systems (MQTT, Arduino, ESP32), field service, and healthcare/EMS background."
+    return (
+        "Customer Education, Learning Experience & Curriculum leader with 12+ years of experience "
+        "in customer education, customer success, and customer support leadership at B2B SaaS "
+        "companies. Owns Front Academy end-to-end (curriculum design, LMS administration, "
+        "video-based learning, onboarding/adoption enablement, generative AI-assisted content "
+        "production). BS Graphic Communications, Cal Poly San Luis Obispo."
+    )
 
 
 def parse_resume_skills(text: str) -> list[str]:
@@ -486,53 +594,15 @@ def parse_resume_skills(text: str) -> list[str]:
     return skills
 
 
-def score_with_ollama(resume_text: str, job: Job) -> LLMScore:
-    prompt = (
-        "You are evaluating whether a job posting is a realistic fit for a candidate. Score honestly — do not inflate.\n\n"
-        "CANDIDATE BACKGROUND DISCLOSURE:\n"
-        "- Self-taught Software Engineer with ~2 years of professional, employed production experience "
-        "(TypeScript/React/Node.js, Go, Python, C++, Docker, CI/CD, IoT/embedded with ESP32/Arduino).\n"
-        "- DOES NOT HOLD A COLLEGE DEGREE (No BS, MS, or BA in Computer Science or related fields).\n"
-        "- Background includes ~5 years in EMS as an EMT and ACLS Paramedic in a high-acuity 911 system.\n"
-        "- Background includes ~3.5 years as a Field Service Representative for medical sterilization "
-        "equipment, working directly in hospital OR/SPD environments.\n"
-        "- Nearly a decade of additional experience as a volunteer firefighter.\n\n"
-        "STRICT KNOCKOUT CRITERIA (SCORE 0-40):\n"
-        "1. MANDATORY DEGREE: If the description states ANY Bachelor's, Master's, or PhD is strictly REQUIRED (e.g., 'BS/BA', 'Bachelor\\'s degree'), and it does NOT explicitly include an 'or equivalent experience' / 'or self-taught background' clause, you must knock out this job immediately. The candidate has NO degree.\n"
-        "2. UNREALISTIC SENIORITY: If the role explicitly requires 3+ years of professional engineering experience, give it an automatic failing score. The candidate has 2 years of engineering experience.\n"
-        "3. INCOMPATIBLE TECH STACK: If the role's PRIMARY programming language or framework is Ruby on Rails, PHP/Laravel, Java Spring Boot, .NET/C#, Swift (iOS native), or Kotlin (Android native) — and the candidate's stack (TypeScript, React, Node.js, Python, Go, Docker) is not mentioned at all — score below 40.\n\n"
-        "IDEAL FIT HIGHLIGHTS (SCORE 70-100):\n"
-        "- Full-stack or frontend roles leveraging TypeScript/JavaScript, React, Node.js, REST APIs, SQL, and Docker.\n"
-        "- IoT or embedded roles utilizing hardware protocols, microcontrollers (ESP32/Arduino), MQTT, or physical telemetry.\n"
-        "- 'Bridge' engineering roles that demand massive customer, technical client, or on-site field interface where a technical background combined with former Paramedic/Field Service communication skills is a massive competitive advantage (e.g., Implementation, Solutions, Support, Field Application, Integration, or Tech Consultant roles).\n"
-        "- Companies operating in healthcare, medtech, life sciences, public safety, logistics, aerospace/satellite infrastructure, agriculture, AgTech, or municipal/civic tech where domain familiarity adds immediate value.\n\n"
-        "STEPPING-STONE ROLES (SCORE 60-80, do not penalize for being 'less senior'):\n"
-        "- QA Engineer / SDET / Test Automation Engineer roles, especially ones mentioning Cypress, Playwright, "
-        "Selenium, Jest, Pytest, or CI/CD test pipelines. The candidate has real E2E and hardware-in-the-loop "
-        "testing experience.\n"
-        "- Junior/Associate DevOps, Platform, or Site Reliability Engineer roles involving Docker, CI/CD, Linux, "
-        "and cloud infrastructure. The candidate has direct production experience here.\n"
-        "- IT Support / Technical Support / Help Desk roles at hospital systems or healthcare organizations "
-        "(e.g. OHSU, Providence, Kaiser, Legacy Health, Cambia). These are realistic, lower-barrier entry points "
-        "with strong internal mobility into engineering or clinical systems roles, and the candidate's clinical "
-        "background is a direct asset here.\n"
-        "- Contract or contract-to-hire roles, including those staffed through agencies (e.g. TEKsystems, "
-        "Robert Half, Insight Global, Akkodis). Do not penalize for being agency-sourced or short-term; these "
-        "are validr.\n"
-        "- Roles at small companies (under ~50-200 employees)."
-        "Smaller/lesser-known companies have far less applicant volume and are a deliberate part of this "
-        "candidate's strategy.\n\n"
-        "SCORING RULES:\n"
-        "- 85-100: Exceptional match. Strongly utilizes technical skills AND directly leverages clinical/field-service domain experience.\n"
-        "- 70-84: High-speed developer or implementation role. Fits the tech stack well, lacks degree barriers, realistic mid/junior scope.\n"
-        "- 50-69: Marginal fit. Missing some stack overlap or stretch in scope, but not disqualifying.\n"
-        "- 0-49: CRITICAL BLOCK. Mandatory degree requirement with no experience alternative, too senior (4+ yrs), or primary stack completely incompatible.\n\n"
-        f"JOB TO EVALUATE:\n"
-        f"Title: {job.title}\n"
-        f"Company: {job.company}\n"
-        f"Location: {job.location}\n"
-        f"Employment Type: {job.employment_type or 'Unknown'}\n"
-        f"Job Description Snippet:\n{job.description[:6000]}\n"
+def score_with_ollama(job: Job) -> LLMScore:
+    max_chars = constants.SCORING_DESCRIPTION_MAX_CHARS
+    prompt = constants.SCORING_PROMPT_TEMPLATE.format(
+        scoring_rubric=constants.SCORING_RUBRIC,
+        title=job.title,
+        company=job.company,
+        location=job.location,
+        employment_type=job.employment_type or "Unknown",
+        description=truncate_for_scoring(job.description, max_chars),
     )
 
     resp = ollama.chat(
@@ -541,19 +611,21 @@ def score_with_ollama(resume_text: str, job: Job) -> LLMScore:
         messages=[
             {
                 "role": "system",
-                "content": "You are a strict, objective recruiter matching profiles against job descriptions. Output valid JSON only with 'score' and 'reason'.",
+                "content": constants.SCORING_SYSTEM_PROMPT,
             },
             {
                 "role": "user",
-                "content": prompt.replace(
-                    job.description[:6000], job.description[:8000]
-                ),
+                "content": prompt,
             },
         ],
         format={
             "type": "object",
-            "properties": {"score": {"type": "integer"}, "reason": {"type": "string"}},
-            "required": ["score", "reason"],
+            "properties": {
+                "score": {"type": "integer"},
+                "reason": {"type": "string"},
+                "summary": {"type": "string"},
+            },
+            "required": ["score", "reason", "summary"],
         },
     )
 
@@ -568,34 +640,227 @@ def score_with_ollama(resume_text: str, job: Job) -> LLMScore:
     return LLMScore.model_validate(payload)
 
 
-def evaluate_batch(jobs: list[Job], resume_text: str) -> list[dict[str, Any]]:
+_claude_client: anthropic.Anthropic | None = None
+
+
+def _get_claude_client() -> anthropic.Anthropic:
+    global _claude_client
+    if _claude_client is None:
+        _claude_client = anthropic.Anthropic(api_key=constants.CLAUDE_API_KEY)
+    return _claude_client
+
+
+def score_with_claude(job: Job) -> LLMScore:
+    max_chars = constants.SCORING_DESCRIPTION_MAX_CHARS
+    prompt = constants.SCORING_PROMPT_TEMPLATE.format(
+        scoring_rubric=constants.SCORING_RUBRIC,
+        title=job.title,
+        company=job.company,
+        location=job.location,
+        employment_type=job.employment_type or "Unknown",
+        description=truncate_for_scoring(job.description, max_chars),
+    )
+
+    model = constants.CLAUDE_MODEL or "claude-opus-5"
+    request_kwargs: dict[str, Any] = {
+        "model": model,
+        "max_tokens": 1024,
+        "system": constants.SCORING_SYSTEM_PROMPT,
+        "messages": [{"role": "user", "content": prompt}],
+        "output_config": {
+            "format": {
+                "type": "json_schema",
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "score": {"type": "integer"},
+                        "reason": {"type": "string"},
+                        "summary": {"type": "string"},
+                    },
+                    "required": ["score", "reason", "summary"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+    }
+    # Scoring is a fast classification task run over many jobs — skip
+    # thinking to keep latency/cost down. Disabling thinking is only a
+    # valid explicit request on the "5" model family; other models already
+    # default to no thinking, so leave the parameter off for those.
+    if model in ("claude-opus-5", "claude-sonnet-5"):
+        request_kwargs["thinking"] = {"type": "disabled"}
+
+    response = _get_claude_client().messages.create(**request_kwargs)
+    if response.stop_reason == "refusal":
+        raise ValueError("Claude declined to score this job (safety refusal)")
+
+    text = next(block.text for block in response.content if block.type == "text")
+    payload = json.loads(text)
+    return LLMScore.model_validate(payload)
+
+
+_gemini_client: openai.OpenAI | None = None
+_gemini_client_key: str | None = None
+
+
+def _get_gemini_client() -> openai.OpenAI:
+    global _gemini_client, _gemini_client_key
+    key = constants.GEMINI_API_KEY
+    if _gemini_client is None or _gemini_client_key != key:
+        _gemini_client = openai.OpenAI(base_url=config_runtime.GEMINI_BASE_URL, api_key=key)
+        _gemini_client_key = key
+    return _gemini_client
+
+
+def score_with_gemini(job: Job) -> LLMScore:
+    """Scores a job via Gemini's OpenAI-compatible endpoint -- same
+    prompt/schema as the other providers, just a different transport.
+    """
+    max_chars = constants.SCORING_DESCRIPTION_MAX_CHARS
+    prompt = constants.SCORING_PROMPT_TEMPLATE.format(
+        scoring_rubric=constants.SCORING_RUBRIC,
+        title=job.title,
+        company=job.company,
+        location=job.location,
+        employment_type=job.employment_type or "Unknown",
+        description=truncate_for_scoring(job.description, max_chars),
+    )
+
+    response = _get_gemini_client().chat.completions.create(
+        model=constants.GEMINI_MODEL or "gemini-3-flash",
+        temperature=0,
+        messages=[
+            {"role": "system", "content": constants.SCORING_SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ],
+        response_format={"type": "json_object"},
+    )
+
+    content = response.choices[0].message.content or ""
+    try:
+        payload = json.loads(content)
+    except json.JSONDecodeError:
+        start, end = content.find("{"), content.rfind("}")
+        if start == -1 or end <= start:
+            raise ValueError(f"Invalid JSON: {content[:200]}")
+        payload = json.loads(content[start : end + 1])
+    return LLMScore.model_validate(payload)
+
+
+_openai_compat_client: openai.OpenAI | None = None
+_openai_compat_client_key: tuple[str, str] | None = None
+
+
+def _get_openai_compat_client() -> openai.OpenAI:
+    global _openai_compat_client, _openai_compat_client_key
+    key = (constants.OPENAI_COMPAT_BASE_URL, constants.OPENAI_COMPAT_API_KEY)
+    if _openai_compat_client is None or _openai_compat_client_key != key:
+        _openai_compat_client = openai.OpenAI(
+            base_url=constants.OPENAI_COMPAT_BASE_URL,
+            api_key=constants.OPENAI_COMPAT_API_KEY or "not-needed",
+        )
+        _openai_compat_client_key = key
+    return _openai_compat_client
+
+
+def score_with_openai_compatible(job: Job) -> LLMScore:
+    """Scores a job via any OpenAI-compatible /v1 chat completions endpoint.
+
+    Covers a self-hosted FreeLLMAPI router, LM Studio, vLLM, or any other
+    server speaking the OpenAI wire format -- same prompt/schema as the
+    Ollama/Claude paths, just a different transport.
+    """
+    max_chars = constants.SCORING_DESCRIPTION_MAX_CHARS
+    prompt = constants.SCORING_PROMPT_TEMPLATE.format(
+        scoring_rubric=constants.SCORING_RUBRIC,
+        title=job.title,
+        company=job.company,
+        location=job.location,
+        employment_type=job.employment_type or "Unknown",
+        description=truncate_for_scoring(job.description, max_chars),
+    )
+
+    response = _get_openai_compat_client().chat.completions.create(
+        model=constants.OPENAI_COMPAT_MODEL,
+        temperature=0,
+        messages=[
+            {"role": "system", "content": constants.SCORING_SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ],
+        response_format={"type": "json_object"},
+    )
+
+    content = response.choices[0].message.content or ""
+    try:
+        payload = json.loads(content)
+    except json.JSONDecodeError:
+        start, end = content.find("{"), content.rfind("}")
+        if start == -1 or end <= start:
+            raise ValueError(f"Invalid JSON: {content[:200]}")
+        payload = json.loads(content[start : end + 1])
+    return LLMScore.model_validate(payload)
+
+
+def score_job(job: Job) -> LLMScore:
+    provider = getattr(constants, "LLM_PROVIDER", None)
+    if provider not in ("ollama", "claude", "gemini", "openai_compatible"):
+        provider = "claude" if constants.USE_CLAUDE else "ollama"
+    if provider == "claude":
+        return score_with_claude(job)
+    if provider == "gemini":
+        return score_with_gemini(job)
+    if provider == "openai_compatible":
+        return score_with_openai_compatible(job)
+    return score_with_ollama(job)
+
+
+def evaluate_batch(jobs: list[Job]) -> list[dict[str, Any]]:
     evaluated, started_at = [], time.monotonic()
     total = len(jobs)
     qualified_count = 0
+    maybe_count = 0
+    maybe_threshold = max(0, constants.MIN_MATCH_SCORE - constants.MAYBE_MATCH_SCORE_DELTA)
 
     logger.info(
         f"Scoring phase: {total} jobs queued "
         f"(time budget: {constants.MAX_SCORING_SECONDS / 3600:.1f}h, "
-        f"min match score: {constants.MIN_MATCH_SCORE})"
+        f"min match score: {constants.MIN_MATCH_SCORE}, "
+        f"maybe tier from: {maybe_threshold})"
     )
 
     with open(constants.APPLY_CSV_PATH, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=constants.CSV_FIELDS)
         writer.writeheader()
 
+    config_runtime.write_progress(
+        None,
+        stage="scoring",
+        message=f"Scoring {total} jobs…",
+        to_score_total=total,
+        scored_count=0,
+        qualified_count=0,
+        maybe_count=0,
+        current_job=None,
+    )
+
     for idx, job in enumerate(jobs, start=1):
         elapsed = time.monotonic() - started_at
         if elapsed >= constants.MAX_SCORING_SECONDS:
             logger.info(
                 f"Scoring phase: time budget reached after {idx - 1}/{total} jobs "
-                f"({qualified_count} qualifying)"
+                f"({qualified_count} qualifying, {maybe_count} maybe)"
             )
             break
 
         try:
-            score = score_with_ollama(resume_text, job)
+            score = score_job(job)
             adj, signals = heuristic_fit_adjustment(job)
             final_score = max(0, min(100, score.score + adj))
+            tier = (
+                "qualified"
+                if final_score >= constants.MIN_MATCH_SCORE
+                else "maybe" if final_score >= maybe_threshold else None
+            )
             row = {
                 "title": job.title,
                 "company": job.company,
@@ -606,23 +871,42 @@ def evaluate_batch(jobs: list[Job], resume_text: str) -> list[dict[str, Any]]:
                 "date_found": date.today().isoformat(),
                 "llm_score": score.score,
                 "score": final_score,
+                "tier": tier or "below_threshold",
                 "fit_signals": ", ".join(signals[:4]),
                 "reason": " ".join(score.reason.split()),
+                "summary": " ".join(score.summary.split()),
+                "salary_min": int(job.salary_min) if job.salary_min else "",
+                "salary_max": int(job.salary_max) if job.salary_max else "",
+                "salary_currency": job.salary_currency,
                 "description": job.description[:200].strip(),
             }
             evaluated.append(row)
 
-            if final_score >= constants.MIN_MATCH_SCORE:
-                qualified_count += 1
+            if tier:
+                if tier == "qualified":
+                    qualified_count += 1
+                else:
+                    maybe_count += 1
                 with open(
                     constants.APPLY_CSV_PATH, "a", newline="", encoding="utf-8"
                 ) as f:
                     csv.DictWriter(f, fieldnames=constants.CSV_FIELDS).writerow(row)
                 logger.info(
-                    f"  -> QUALIFIED ({final_score}): {job.title} @ {job.company}"
+                    f"  -> {tier.upper()} ({final_score}): {job.title} @ {job.company}"
                 )
         except Exception as exc:
             logger.warning(f"scoring failed for {job.url}: {exc}")
+
+        config_runtime.write_progress(
+            None,
+            stage="scoring",
+            message=f"Scored {idx}/{total} jobs ({qualified_count} qualifying, {maybe_count} maybe)",
+            to_score_total=total,
+            scored_count=idx,
+            qualified_count=qualified_count,
+            maybe_count=maybe_count,
+            current_job=f"{job.title} @ {job.company}",
+        )
 
         # Periodic progress summary with ETA
         if idx % 10 == 0 or idx == total:
@@ -631,7 +915,7 @@ def evaluate_batch(jobs: list[Job], resume_text: str) -> list[dict[str, Any]]:
             remaining = (total - idx) * avg_per_job
             logger.info(
                 f"Scoring progress: {idx}/{total} jobs scored "
-                f"({qualified_count} qualifying so far) | "
+                f"({qualified_count} qualifying, {maybe_count} maybe) | "
                 f"elapsed {elapsed / 60:.1f}m | "
                 f"avg {avg_per_job:.1f}s/job | "
                 f"est. remaining {remaining / 60:.1f}m"
@@ -639,7 +923,7 @@ def evaluate_batch(jobs: list[Job], resume_text: str) -> list[dict[str, Any]]:
 
     logger.info(
         f"Scoring phase complete: {len(evaluated)}/{total} jobs scored, "
-        f"{qualified_count} qualifying"
+        f"{qualified_count} qualifying, {maybe_count} maybe"
     )
     return evaluated
 
@@ -656,6 +940,7 @@ def main():
     args = parser.parse_args()
 
     logger.info("Starting job discovery pipeline")
+    config_runtime.reset_progress(None)
     conn = init_db()
 
     try:
@@ -668,19 +953,33 @@ def main():
         )
 
         seen_urls = load_seen_urls(conn)
-        CACHE_PATH = "scraped_jobs_cache.json"
+        dismissed_urls = load_dismissed_urls(conn)
+        CACHE_PATH = str(config_runtime.resolve_client_dir(None) / "scraped_jobs_cache.json")
 
         # ── 2. Handle the routing ──
         if args.score_only:
             logger.info("Loading cached jobs from disk to skip scraping...")
             if not os.path.exists(CACHE_PATH):
                 logger.error("Cache file not found. You must run a full scrape first.")
+                config_runtime.write_progress(
+                    None, stage="error", message="Cache file not found. Run a full scrape first.",
+                    error="Cache file not found. You must run a full scrape first.",
+                )
                 return
             with open(CACHE_PATH, "r", encoding="utf-8") as f:
                 raw_jobs = json.load(f)
         else:
             # 1. Scrape
+            config_runtime.write_progress(
+                None, stage="scraping", message="Scraping job boards…", scraped_count=0
+            )
             raw_jobs = run_scrapers_parallel()
+            config_runtime.write_progress(
+                None,
+                stage="scraping",
+                message=f"Scraped {len(raw_jobs)} raw job postings",
+                scraped_count=len(raw_jobs),
+            )
 
             # Cache the results immediately in case of downstream failure
             with open(CACHE_PATH, "w", encoding="utf-8") as f:
@@ -696,22 +995,57 @@ def main():
         # ... The rest of your main() remains exactly the same ...
 
         # 3. Filter
-        filtered = prefilter(list(deduped.values()), seen_urls)
+        filtered, filter_counts = prefilter(list(deduped.values()), seen_urls, dismissed_urls)
 
-        # 4. Rank
+        # 4. Rank, then cap per company -- ranking must happen first so the
+        # cap keeps each company's best-fitting postings rather than
+        # whichever ones happened to be scraped first (see cap_per_company).
         resume_text = read_resume()
         skills = parse_resume_skills(resume_text)
-        to_score = rank_for_scoring(filtered, skills)[: constants.MAX_JOBS_TO_SCORE]
+        ranked = rank_for_scoring(filtered, skills)
+        capped, cap_dropped = cap_per_company(ranked, constants.MAX_PER_COMPANY)
+        filter_counts["company_cap"] = cap_dropped
+
+        config_runtime.write_progress(
+            None,
+            stage="filtering",
+            message=f"Filtered {len(deduped)} unique postings → {len(capped)} candidates for scoring",
+            filtered_count=len(capped),
+            filter_breakdown=filter_counts,
+        )
+
+        to_score = capped[: constants.MAX_JOBS_TO_SCORE]
 
         # 5. Score
-        evaluated = evaluate_batch(to_score, resume_text)
+        evaluated = evaluate_batch(to_score)
+        maybe_threshold = max(0, constants.MIN_MATCH_SCORE - constants.MAYBE_MATCH_SCORE_DELTA)
         qualified = sorted(
             [r for r in evaluated if int(r["score"]) >= constants.MIN_MATCH_SCORE],
             key=lambda x: int(x["score"]),
             reverse=True,
         )
+        maybe = sorted(
+            [
+                r
+                for r in evaluated
+                if maybe_threshold <= int(r["score"]) < constants.MIN_MATCH_SCORE
+            ],
+            key=lambda x: int(x["score"]),
+            reverse=True,
+        )
 
         # 6. Write Outputs
+        # apply_list reflects this run's actual results (qualified + maybe)
+        # every time, including an empty run -- otherwise a run that finds
+        # nothing would leave a prior run's stale results on disk/in the UI.
+        write_lists(
+            sorted(qualified + maybe, key=lambda x: int(x["score"]), reverse=True),
+            constants.APPLY_CSV_PATH,
+            constants.APPLY_MD_PATH,
+            f"Apply List - {date.today().isoformat()}",
+            "_Generated current run._",
+        )
+
         if qualified:
             # Re-read applying jobs to merge
             if os.path.exists(constants.MASTER_CSV_PATH):
@@ -728,13 +1062,6 @@ def main():
             )
 
             write_lists(
-                qualified,
-                constants.APPLY_CSV_PATH,
-                constants.APPLY_MD_PATH,
-                f"Apply List - {date.today().isoformat()}",
-                "_Generated current run._",
-            )
-            write_lists(
                 master_rows,
                 constants.MASTER_CSV_PATH,
                 constants.MASTER_MD_PATH,
@@ -744,7 +1071,25 @@ def main():
 
         update_seen(conn, [j["url"] for j in evaluated if j.get("url")])
         logger.info("Pipeline complete")
+        maybe_suffix = f", {len(maybe)} possible" if maybe else ""
+        config_runtime.write_progress(
+            None,
+            stage="done",
+            message=(
+                f"Done — {len(qualified)} matching job"
+                f"{'s' if len(qualified) != 1 else ''} found{maybe_suffix}"
+            ),
+            qualified_count=len(qualified),
+            maybe_count=len(maybe),
+            current_job=None,
+        )
 
+    except Exception as exc:
+        logger.exception("Pipeline failed")
+        config_runtime.write_progress(
+            None, stage="error", message=f"Pipeline failed: {exc}", error=str(exc)
+        )
+        raise
     finally:
         conn.close()
 

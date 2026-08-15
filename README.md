@@ -62,12 +62,34 @@ make run
 
 ---
 
+## Web UI
+
+Instead of editing `constants.py`/`resume.txt` by hand and running `make run`, you can use the
+local web UI to paste your resume, tune your search from it, and run the pipeline — all from the
+browser.
+
+```bash
+make setup   # if you haven't already
+make ui
+```
+
+Then open **http://localhost:5057**. Requires `node`/`npm` (for the one-time frontend build) in
+addition to the Python prerequisites above. Clicking "Tune from resume" or "Run pipeline" starts
+Ollama automatically if it isn't already running — no need to run `ollama serve` yourself.
+
+If "Tune from resume" or "Run pipeline" fails with a browser-level error like **"Failed to
+fetch"**, the backend server (`make ui`) isn't actually running/reachable — start (or restart) it
+and reload the page.
+
+---
+
 ## All Make Targets
 
 | Command         | What it does                                                      |
 | --------------- | ----------------------------------------------------------------- |
 | `make setup`    | Create `.venv` and install all Python dependencies                |
 | `make run`      | Start Ollama (if needed) and run the pipeline                     |
+| `make ui`       | Build + serve the web UI at http://localhost:5057                 |
 | `make clean`    | Remove `apply_list.md` and `apply_list.csv`                       |
 | `make reset-db` | Clear `seen_jobs.db` so all URLs are re-evaluated on the next run |
 | `make help`     | Show the target list in the terminal                              |

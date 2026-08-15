@@ -2,6 +2,38 @@ import re
 
 OLLAMA_MODEL = "llama3.1"
 
+# ── Scoring/tuning backend. One of "ollama" | "claude" | "gemini" |
+# "openai_compatible". Selects which of the functions below
+# (score_with_ollama / score_with_claude / score_with_gemini /
+# score_with_openai_compatible in main.py) handles both job scoring and
+# "tune from resume". All API keys/URLs are per-client (see
+# config_runtime.py) and never written to constants.py itself.
+LLM_PROVIDER = "ollama"
+
+# USE_CLAUDE is kept in sync with LLM_PROVIDER == "claude" by
+# config_runtime.save_config for backward compatibility with any code or
+# saved config.json still reading the old boolean directly.
+USE_CLAUDE = False
+CLAUDE_API_KEY = ""
+CLAUDE_MODEL = "claude-opus-5"
+
+# ── Gemini backend (LLM_PROVIDER == "gemini"), talked to via Google's
+# OpenAI-compatible endpoint (see GEMINI_BASE_URL in main.py). Gemini 3 Flash
+# has the most generous free tier as of this writing, so it's the default --
+# GEMINI_MODEL is free text in the UI so any other Gemini model name works too.
+# GEMINI_API_KEY falls back to the GEMINI_API_KEY variable in a .env file at
+# the repo root (see config_runtime.py) if not set per-client.
+GEMINI_API_KEY = ""
+GEMINI_MODEL = "gemini-3-flash"
+
+# ── Generic OpenAI-compatible backend (LLM_PROVIDER == "openai_compatible").
+# Works with any server exposing an OpenAI-style /v1 chat completions API:
+# a self-hosted FreeLLMAPI router (https://github.com/tashfeenahmed/freellmapi,
+# default http://localhost:3001/v1), LM Studio, vLLM, llama.cpp, etc.
+OPENAI_COMPAT_BASE_URL = "http://localhost:3001/v1"
+OPENAI_COMPAT_API_KEY = ""
+OPENAI_COMPAT_MODEL = ""
+
 # ── Minimum score (0-100) a job must receive from the LLM to appear in output
 # Set to 50 to align with the LLM rubric: 50-69 = "Marginal fit, not disqualifying".
 # The heuristic adjustment on top means a raw-50 job often ends up 60-70 in the
@@ -9,8 +41,16 @@ OLLAMA_MODEL = "llama3.1"
 # cutting off genuinely viable borderline matches.
 MIN_MATCH_SCORE = 50
 
+# ── Band below MIN_MATCH_SCORE that still gets surfaced as a lower-confidence
+# "maybe" tier instead of being silently dropped. LLM scores are noisy near
+# the cutoff, so a 45 and a 50 aren't meaningfully different -- showing the
+# near-misses (tagged as such) instead of discarding them recovers borderline
+# fits without lowering the bar for what counts as a real match.
+MAYBE_MATCH_SCORE_DELTA = 15
+
 CSV_FIELDS = [
     "score",
+    "tier",
     "llm_score",
     "title",
     "company",
@@ -20,6 +60,10 @@ CSV_FIELDS = [
     "date_found",
     "fit_signals",
     "reason",
+    "summary",
+    "salary_min",
+    "salary_max",
+    "salary_currency",
     "url",
     "description",
 ]
@@ -89,14 +133,15 @@ SEARCH_TERMS = [
     "Content Strategist",
 ]
 
-# ── Geographic locations passed to jobspy scrapers ────────────────────────
-# Remote-first, nationwide. "United States" is kept alongside "Remote" because
-# some boards (esp. Indeed) return sparser results on "Remote" alone without a
-# country/region anchor.
-JOBSPY_LOCATIONS = [
-    "Remote",
-    "United States",
-]
+# ── Target cities/regions for on-site or hybrid roles. Empty means no
+# physical-location search — see INCLUDE_REMOTE / REMOTE_ONLY below.
+JOBSPY_LOCATIONS: list[str] = []
+
+# ── Whether to search remote roles at all, and whether to search ONLY remote
+# roles (skipping JOBSPY_LOCATIONS city combos entirely). Candidate is
+# remote-first with no city anchoring, so both default on.
+INCLUDE_REMOTE = True
+REMOTE_ONLY = True
 
 # ── Results requested from each job board per (search term, location) combo
 # Raised from 50 → 100. Running unattended overnight, so favor coverage.
@@ -112,6 +157,26 @@ REQUESTS_PER_SECOND = 0.4
 # and just adds failed requests, so it's not worth the combo overhead.
 JOBSPY_SITES = ["indeed", "google", "linkedin"]
 JOBSPY_COUNTRY = "USA"
+
+# ── Optional JobSpy fetch filters, all off (no-op) by default so existing
+# runs behave exactly as before. Set from the UI/config; see
+# jobs_core.scrape_jobspy_combo for how each is applied.
+# Subset of "fulltime" | "parttime" | "contract" | "internship". Empty means
+# any type. Selecting more than one re-runs each site query once per type.
+JOBSPY_JOB_TYPE = []
+# 0 disables the filter. Otherwise only postings JobSpy reports as posted
+# within this many days are kept -- cuts stale listings before they ever
+# reach prefilter/LLM scoring, instead of relying solely on the post-hoc
+# is_job_active() link check in main.py.
+JOBSPY_MAX_POSTING_AGE_DAYS = 0
+
+# ── Optional salary floor/ceiling (annual, candidate's local currency). 0
+# means unset. A posting is only dropped when its OWN salary range is known
+# and provably doesn't overlap this range -- postings with no salary data
+# always pass, since most listings don't disclose one. See
+# main.passes_salary_filter.
+SALARY_MIN = 0
+SALARY_MAX = 0
 JOBSPY_SITE_COUNTRY_KWARGS = {
     "indeed": "country_indeed",
     "linkedin": "country_linkedin",
@@ -152,6 +217,9 @@ MASTER_MD_PATH = "master_list.md"
 MASTER_CSV_PATH = "master_list.csv"
 
 # ── Sources allowed to have an empty job description ──────────────────────
+# linkedin now fetches full descriptions (see jobs_core.scrape_jobspy_combo,
+# linkedin_fetch_description=True), so a blank description there means the
+# per-job fetch actually failed and should be dropped like any other source.
 DESCRIPTION_OPTIONAL_SOURCES = {"weworkremotely"}
 
 # ── Title keywords that unconditionally drop a posting before LLM scoring ─
@@ -255,6 +323,56 @@ EXPERIENCE_HARD_BLOCK_RE = re.compile(
     re.VERBOSE | re.IGNORECASE,
 )
 
+# ── Total years of relevant professional experience for this candidate.
+# Drives PREFERRED_EXPERIENCE_RE / EXPERIENCE_HARD_BLOCK_RE above via
+# build_experience_regexes() below. Overwritten per-candidate by
+# config_runtime.apply_runtime_config() from the resume-tuning step; this is
+# just the bootstrap default for the sample resume.
+CANDIDATE_YEARS_EXPERIENCE = 12
+
+
+def _years_alternation(lo: int, hi: int) -> str:
+    lo, hi = max(0, lo), max(lo, max(0, hi))
+    return "|".join(str(y) for y in range(lo, hi + 1))
+
+
+def build_experience_regexes(candidate_years: int) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """Builds (PREFERRED_EXPERIENCE_RE, EXPERIENCE_HARD_BLOCK_RE) from the
+    candidate's total years of relevant experience.
+
+    Centralized here (rather than having the resume-tuning LLM emit raw
+    regex) because a single malformed pattern from an LLM would crash the
+    whole pipeline; instead only the numeric bounds are resume-derived and
+    the regex construction itself stays deterministic.
+    """
+    years = max(0, int(candidate_years))
+    pref_lo, pref_hi = max(1, years - 7), years + 3
+    hard_block_floor = years + 8  # meaningfully more than the candidate has
+
+    preferred_re = re.compile(
+        rf"(?<![-\d])\b(?:{_years_alternation(pref_lo, pref_hi)})\+?\s*"
+        r"(?:to\s+\d+\s*)?(?:or\s+more\s+)?years?\s+(?:of\s+)?(?:experience|exp)\b"
+        rf"|\b(?:minimum|at\s+least|requires?|required|needs?)\s+(?:of\s+)?"
+        rf"(?:{_years_alternation(pref_lo, pref_hi)})\+?\s+years?\b",
+        re.IGNORECASE,
+    )
+
+    hard_block_parts = [
+        rf"\b(?:{_years_alternation(hard_block_floor, hard_block_floor + 40)})\+?"
+        r"\s*years?\s+of\s+(?:[\w-]+\s+){0,4}experience\b",
+    ]
+    if years > 2:
+        # Only block entry-level postings if the candidate is themselves past
+        # entry-level -- a junior candidate should still see entry roles.
+        hard_block_parts += [
+            r"\bentry[\s-]level\b",
+            r"\bnew\s+grad(?:uate)?\b",
+            r"\b0\s*(?:-|–|to)\s*1\+?\s*years?\s+(?:of\s+)?experience\b",
+        ]
+    hard_block_re = re.compile("(?:" + "|".join(hard_block_parts) + ")", re.IGNORECASE)
+    return preferred_re, hard_block_re
+
+
 # ── WeWorkRemotely RSS categories most likely to carry Customer Education /
 # CS / Enablement roles. Programming-focused categories dropped; "design" kept
 # since curriculum/LXD roles are sometimes filed there.
@@ -266,10 +384,54 @@ WWR_RSS_FEEDS = [
     "https://weworkremotely.com/categories/remote-all-other-jobs.rss",
 ]
 
-REMOTE_ONLY_SOURCES = {"remoteok", "remotive", "himalayas", "weworkremotely"}
+# ── Direct-from-source ATS boards for companies in TARGET_EMPLOYER_TERMS ──
+# Public JSON APIs (boards-api.greenhouse.io, api.lever.co) — the company's
+# own canonical listing, not an aggregator's copy, so descriptions are
+# complete and there's no Indeed/LinkedIn-style rate-limit/block risk. One
+# API call returns a company's whole board (not one call per job), so this
+# is also cheap relative to the per-job scrapers.
+#
+# Board tokens are the slug in the company's ATS URL, which doesn't always
+# match how the name reads in TARGET_EMPLOYER_TERMS (e.g. "remote.com" ->
+# "remote"). Every token below was live-verified against its API before
+# being added. A company that migrates ATS providers just 404s on its old
+# token and is silently skipped -- see scrape_greenhouse_board/scrape_lever_board
+# in jobs_core.py -- so a stale token doesn't break the run, it just stops
+# contributing jobs (worth re-verifying the list occasionally).
+# ── Direct-from-ATS target companies. Each token is tried against BOTH the
+# Greenhouse and Lever public boards APIs (see jobs_core.scrape_greenhouse /
+# scrape_lever) since there's no reliable way to know upfront which ATS a
+# given company uses -- a wrong guess just gets a harmless 404. Regenerated
+# per candidate by tune_config_from_resume (see config_runtime.py); this is
+# just the bootstrap default for the original candidate's target industry.
+TARGET_COMPANY_BOARD_TOKENS = [
+    "asana",
+    "hubspot",
+    "intercom",
+    "pendo",
+    "airtable",
+    "calendly",
+    "figma",
+    "amplitude",
+    "mixpanel",
+    "braze",
+    "klaviyo",
+    "gusto",
+    "remote",  # remote.com
+    "webflow",
+    "squarespace",
+    "pandadoc",
+    "coursera",
+    "udemy",
+    "degreed",
+    "learnupon",
+    "freshworks",
+    "articulate",
+    "360learning",
+    "docebo",
+]
 
-# ── Remote-first, nationwide search — no city anchoring needed.
-TARGET_LOCATION_PATTERNS = (re.compile(r"\bremote\b", re.IGNORECASE),)
+REMOTE_ONLY_SOURCES = {"remoteok", "remotive", "himalayas", "weworkremotely"}
 
 REMOTE_MODE_TERMS = [
     "remote",
@@ -677,13 +839,39 @@ MASTER_LIST_MAX_AGE_DAYS = 30
 
 SCORING_SYSTEM_PROMPT = (
     "You are a strict, objective recruiter matching profiles against job descriptions. "
-    "Output valid JSON only with 'score' and 'reason'."
+    "Output valid JSON only with 'score', 'reason', and 'summary'."
 )
 
 SCORING_DESCRIPTION_MAX_CHARS = 8000
 
+# ── Fixed prompt shell. The candidate-specific judgment (background, knockout
+# criteria, ideal-fit description, scoring-band anchors) lives entirely in
+# SCORING_RUBRIC below, which is regenerated per candidate by "tune from
+# resume" (see config_runtime.tune_config_from_resume) and flows through the
+# same per-client config as every other tunable field. This shell never
+# changes between candidates.
 SCORING_PROMPT_TEMPLATE = (
     "You are evaluating whether a job posting is a realistic fit for a candidate. Score honestly — do not inflate.\n\n"
+    "{scoring_rubric}\n"
+    "JOB TO EVALUATE:\n"
+    "Title: {title}\n"
+    "Company: {company}\n"
+    "Location: {location}\n"
+    "Employment Type: {employment_type}\n"
+    "Job Description Snippet:\n{description}\n\n"
+    "Respond with JSON containing three fields:\n"
+    "- 'score': integer 0-100 per the rubric above.\n"
+    "- 'reason': your internal scoring rationale (not shown to the candidate).\n"
+    "- 'summary': a candidate-facing summary of the role itself, in 4 sentences or fewer, covering the most "
+    "pertinent information (e.g. what the role does day-to-day, key responsibilities, and standout requirements "
+    "or qualifications). Do not mention the candidate, the score, or fit in the summary — describe the job only.\n"
+)
+
+# ── Default candidate rubric, used until a UI client tunes their own from a
+# resume (see config_runtime.tune_config_from_resume). This is Jessye's
+# current hand-tuned rubric, preserved as the default so `make run` / the CLI
+# path behaves exactly as before for her.
+SCORING_RUBRIC = (
     "CANDIDATE BACKGROUND DISCLOSURE:\n"
     "- 12+ years of experience in Customer Education, Customer Success, and Customer Support leadership, "
     "primarily at Front (a B2B SaaS company).\n"
@@ -737,10 +925,4 @@ SCORING_PROMPT_TEMPLATE = (
     "- 50-69: Marginal fit. Adjacent domain or some scope stretch, but not disqualifying.\n"
     "- 0-49: CRITICAL BLOCK. Core people-management role, mandatory unrelated advanced degree with no experience "
     "alternative, executive-level scope (15+ yrs / Director+), or unrelated technical domain.\n\n"
-    "JOB TO EVALUATE:\n"
-    "Title: {title}\n"
-    "Company: {company}\n"
-    "Location: {location}\n"
-    "Employment Type: {employment_type}\n"
-    "Job Description Snippet:\n{description}\n"
 )

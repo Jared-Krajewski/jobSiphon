@@ -6,7 +6,7 @@ OLLAMA_MODEL = "llama3.1"
 # Set to 50 to align with the LLM rubric: 50-69 = "Marginal fit, not disqualifying".
 # The heuristic adjustment on top means a raw-50 job often ends up 60-70 in the
 # final score, so this threshold doesn't let junk through — it just stops
-# cutting off genuinely viable borderline matches.
+# cutting off genuinely viable borderline matches. 
 MIN_MATCH_SCORE = 50
 
 CSV_FIELDS = [

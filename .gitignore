@@ -2,9 +2,17 @@
 __pycache__/
 .mypy_cache/
 .venv/
+node_modules/
+ui/dist/
+
+# Per-browser client data (config, resume, seen-jobs DB, output) for the UI
+data/
 
 # AI tool configs
 .continueignore
+
+# API keys (e.g. GEMINI_API_KEY)
+.env
 
 # Resumes (matches any file starting with resume and ending in .txt)
 *resume*.txt
@@ -17,4 +25,5 @@ apply_list.md
 master_list.csv
 master_list.md
 scraped_jobs_cache.json
+config.json
  s
